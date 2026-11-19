@@ -4,6 +4,7 @@ import com.nfu.pettravel.PetTravelApplication;
 import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.inventory.InventoryGateway;
+import com.nfu.pettravel.mapper.SysUserMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +14,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -78,6 +80,8 @@ class ExternalRedisMysqlInventoryIntegrationTest {
     private JdbcTemplate jdbcTemplate;
     @Autowired
     private PlatformTransactionManager transactionManager;
+    @Autowired
+    private SysUserMapper userMapper;
 
     @BeforeEach
     void prepareData() {
@@ -149,9 +153,9 @@ class ExternalRedisMysqlInventoryIntegrationTest {
     }
 
     @Test
-    void shouldMigrateTheExistingMysqlBaselineWithFlyway() {
+    void shouldMigrateTheExistingMysqlBaselineWithFlyway() throws Exception {
         Integer migratedVersions = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1 AND version LIKE '20260822%'",
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1 AND version <> '0'",
                 Integer.class);
         Integer activeKeyColumn = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*)
@@ -167,9 +171,27 @@ class ExternalRedisMysqlInventoryIntegrationTest {
                   AND table_name = 'inventory_compensation_task'
                 """, Integer.class);
 
-        assertThat(migratedVersions).isEqualTo(7);
+        int productionMigrations = new PathMatchingResourcePatternResolver()
+                .getResources("classpath:db/migration/V*__*.sql").length;
+        assertThat(productionMigrations).isGreaterThanOrEqualTo(8);
+        assertThat(migratedVersions).isEqualTo(productionMigrations);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM flyway_schema_history
+                WHERE success = 1 AND version = '20261119.02'
+                """, Integer.class)).isOne();
         assertThat(activeKeyColumn).isOne();
         assertThat(recoveryTable).isOne();
+        jdbcTemplate.update("""
+                INSERT INTO sys_user(id,username,password,role_type,status,create_time,update_time,is_deleted)
+                VALUES(777,'revocation-probe','old-hash',0,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0)
+                """);
+        assertThat(userMapper.selectById(777L).getAuthVersion()).isZero();
+        assertThat(userMapper.updateRoleAndRevoke(777L, 1)).isOne();
+        assertThat(userMapper.updateStatusAndRevoke(777L, 0)).isOne();
+        assertThat(userMapper.updateStatusAndRevoke(777L, 1)).isOne();
+        assertThat(userMapper.updatePasswordAndRevoke(777L, "old-hash", "new-hash")).isOne();
+        assertThat(userMapper.updatePasswordAndRevoke(777L, "old-hash", "stale-write")).isZero();
+        assertThat(userMapper.selectById(777L).getAuthVersion()).isEqualTo(4L);
     }
 
     @Test

@@ -34,7 +34,8 @@ class SysUserServiceImplTest {
         user.setStatus(1);
         when(mapper.selectOne(any())).thenReturn(user);
         when(mapper.selectById(7L)).thenReturn(user);
-        SysUserServiceImpl service = new SysUserServiceImpl(mapper, passwordEncoder, jwtUtils, false);
+        SysUserServiceImpl service = new SysUserServiceImpl(
+                mapper, passwordEncoder, jwtUtils, new TokenAuthenticationService(jwtUtils, mapper), false);
 
         UserLoginDTO request = new UserLoginDTO();
         request.setUsername("alice");
@@ -66,7 +67,8 @@ class SysUserServiceImplTest {
                 any(Long.class), any(LocalDateTime.class), any(String.class), any(LocalDateTime.class)))
                 .thenReturn(1);
         when(mapper.selectById(8L)).thenReturn(refreshed);
-        SysUserServiceImpl service = new SysUserServiceImpl(mapper, passwordEncoder, jwtUtils, true);
+        SysUserServiceImpl service = new SysUserServiceImpl(
+                mapper, passwordEncoder, jwtUtils, new TokenAuthenticationService(jwtUtils, mapper), true);
 
         UserLoginDTO request = new UserLoginDTO();
         request.setUsername("legacy");

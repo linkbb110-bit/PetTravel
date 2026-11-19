@@ -21,6 +21,8 @@ class JwtUtilsTest {
         assertThat(claims.get("userId", Number.class).longValue()).isEqualTo(7L);
         assertThat(claims.get("role", Number.class).intValue()).isEqualTo(UserRole.ADMIN.getCode());
         assertThat(claims.getSubject()).isEqualTo("alice");
+        assertThat(claims.get("auth_version", Number.class)).isNotNull();
+        assertThat(claims.get("auth_version", Number.class).longValue()).isZero();
     }
 
     @Test

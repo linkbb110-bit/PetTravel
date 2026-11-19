@@ -72,6 +72,7 @@ CREATE TABLE sys_user (
     phone VARCHAR(20),
     role_type INT NOT NULL,
     status INT NOT NULL,
+    auth_version BIGINT NOT NULL DEFAULT 0,
     create_time TIMESTAMP NOT NULL,
     update_time TIMESTAMP NOT NULL,
     is_deleted INT NOT NULL DEFAULT 0

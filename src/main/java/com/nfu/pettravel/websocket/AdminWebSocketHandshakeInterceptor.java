@@ -1,8 +1,8 @@
 package com.nfu.pettravel.websocket;
 
 import com.nfu.pettravel.enums.UserRole;
-import com.nfu.pettravel.utils.JwtUtils;
-import io.jsonwebtoken.Claims;
+import com.nfu.pettravel.exception.BusinessException;
+import com.nfu.pettravel.service.TokenAuthenticationService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -17,10 +17,11 @@ import java.util.Map;
 public class AdminWebSocketHandshakeInterceptor implements HandshakeInterceptor {
     private static final String BEARER_PREFIX = "Bearer ";
 
-    private final JwtUtils jwtUtils;
+    public static final String IDENTITY_ATTRIBUTE = "authenticatedUser";
+    private final TokenAuthenticationService authenticationService;
 
-    public AdminWebSocketHandshakeInterceptor(JwtUtils jwtUtils) {
-        this.jwtUtils = jwtUtils;
+    public AdminWebSocketHandshakeInterceptor(TokenAuthenticationService authenticationService) {
+        this.authenticationService = authenticationService;
     }
 
     @Override
@@ -36,17 +37,16 @@ public class AdminWebSocketHandshakeInterceptor implements HandshakeInterceptor 
             return false;
         }
         try {
-            Claims claims = jwtUtils.parseToken(token);
-            Number role = claims.get("role", Number.class);
-            Number userId = claims.get("userId", Number.class);
-            if (role == null || userId == null || UserRole.fromCode(role.intValue()) != UserRole.ADMIN) {
+            var identity = authenticationService.authenticate(token);
+            if (identity.role() != UserRole.ADMIN) {
                 response.setStatusCode(HttpStatus.FORBIDDEN);
                 return false;
             }
-            attributes.put("userId", userId.longValue());
+            attributes.put("userId", identity.userId());
+            attributes.put(IDENTITY_ATTRIBUTE, identity);
             return true;
-        } catch (RuntimeException invalidToken) {
-            response.setStatusCode(HttpStatus.UNAUTHORIZED);
+        } catch (BusinessException rejected) {
+            response.setStatusCode(rejected.getErrorCode().getHttpStatus());
             return false;
         }
     }
