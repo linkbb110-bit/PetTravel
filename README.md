@@ -4,7 +4,7 @@
 
 ## 技术栈
 
-Java 17 · Spring Boot 3 · MyBatis-Plus · MySQL · Redis / Lua · JWT · WebSocket · Flyway · 阿里云 OSS · Apache POI · JUnit 5 / Testcontainers
+Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Redis / Lua · JWT · WebSocket · Flyway · 阿里云 OSS · Apache POI · JUnit 5 / Testcontainers
 
 ## 已实现功能
 
@@ -13,6 +13,7 @@ Java 17 · Spring Boot 3 · MyBatis-Plus · MySQL · Redis / Lua · JWT · WebSo
 - **库存处理**：Redis Lua 原子预扣，MySQL 事务扣减与订单落库；数据库失败触发补偿，提交后确认 Redis 预扣。
 - **一致性恢复**：持久化库存恢复任务、幂等释放、定时重试与 Redis/MySQL 库存对账。
 - **通知与上传**：WebSocket 管理端订单通知、图片上传至阿里云 OSS。
+- **AI 路线推荐**：从本人宠物与真实路线候选出发，调用 Spring AI 排序并验证返回 ID；缺少配置、超时或非法响应时明确降级。默认关闭真实模型调用，详见 [配置与核心调用链](docs/ai-route-recommendation.md)。
 
 > 当前实现的是**按路线维度的库存与预约**，尚未实现同一路线按日期/场次独立库存。JWT 已通过数据库 auth_version、当前账号状态与角色执行动态权限校验，详见 [动态撤权说明](docs/jwt-revocation.md)。
 
@@ -63,6 +64,7 @@ Java 17 · Spring Boot 3 · MyBatis-Plus · MySQL · Redis / Lua · JWT · WebSo
 
 - 登录：`POST /api/user/login`；注册：`POST /api/user/register`。
 - 热门路线：`GET /api/route/hot`；预约：`POST /api/route/book/{routeId}`。
+- AI 路线推荐：`POST /api/ai/routes/recommend`，需要有效 JWT。
 - 支付与取消：`POST /api/order/{orderId}/pay`、`POST /api/order/{orderId}/cancel`。
 - 管理员 WebSocket：`/ws/admin`，需要有效的管理员 JWT。
 

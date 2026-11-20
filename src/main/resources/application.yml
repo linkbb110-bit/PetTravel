@@ -18,11 +18,24 @@ spring:
     locations: classpath:db/migration
 
 pettravel:
+  ai:
+    enabled: ${PETTRAVEL_AI_ENABLED:false}
+    provider: ${PETTRAVEL_AI_PROVIDER:openai-compatible}
+    base-url: ${PETTRAVEL_AI_BASE_URL:https://api.openai.com}
+    model: ${PETTRAVEL_AI_MODEL:}
+    completions-path: ${PETTRAVEL_AI_COMPLETIONS_PATH:/v1/chat/completions}
+    connect-timeout: ${PETTRAVEL_AI_CONNECT_TIMEOUT:2s}
+    read-timeout: ${PETTRAVEL_AI_READ_TIMEOUT:8s}
   jwt:
     secret: ${JWT_SECRET}
     expiration: ${JWT_EXPIRATION:7d}
   security:
     legacy-plaintext-upgrade-enabled: ${LEGACY_PLAINTEXT_UPGRADE_ENABLED:false}
+
+logging:
+  level:
+    # The upstream model can include the full Prompt in WARN messages for empty provider responses.
+    org.springframework.ai.openai.OpenAiChatModel: ERROR
 
 aliyun:
   oss:

@@ -18,6 +18,8 @@ spring:
       password: ''
 
 pettravel:
+  ai:
+    enabled: false
   jwt:
     secret: test-only-jwt-secret-not-for-production-at-least-32-bytes
   security:
