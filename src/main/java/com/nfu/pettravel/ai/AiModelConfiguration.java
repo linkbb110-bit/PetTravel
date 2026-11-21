@@ -15,6 +15,8 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.function.Supplier;
 
 @Configuration
 @EnableConfigurationProperties(AiModelProperties.class)
@@ -37,14 +39,21 @@ public class AiModelConfiguration {
     }
 
     static ChatModel createModel(AiModelProperties properties, String key) {
+        return createModel(properties, key, properties::httpTimeout);
+    }
+
+    static ChatModel createModel(AiModelProperties properties, String key, Supplier<Duration> remainingBudget) {
         HttpClient client = HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
                 .followRedirects(HttpClient.Redirect.NEVER).build();
-        JdkClientHttpRequestFactory requests = new JdkClientHttpRequestFactory(client);
-        // Spring 6.2 cancels the exchange AND closes an unfinished body at this absolute deadline.
-        requests.setReadTimeout(properties.httpTimeout());
         OpenAiApi api = OpenAiApi.builder().baseUrl(properties.baseUrl()).apiKey(key)
                 .completionsPath(properties.completionsPath())
-                .restClientBuilder(RestClient.builder().requestFactory(requests)
+                .restClientBuilder(RestClient.builder().requestFactory((uri, method) -> {
+                            Duration remaining = remainingBudget.get();
+                            JdkClientHttpRequestFactory requests = new JdkClientHttpRequestFactory(client);
+                            requests.setReadTimeout(remaining.compareTo(properties.httpTimeout()) < 0
+                                    ? remaining : properties.httpTimeout());
+                            return requests.createRequest(uri, method);
+                        })
                         .defaultStatusHandler(HttpStatusCode::is3xxRedirection, (request, response) -> {
                             throw new RestClientException("AI provider redirects are not allowed");
                         })).build();

@@ -17,6 +17,8 @@ Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Red
 
 模型协议联调、HTTP 总时限与手动真实冒烟流程见 [PET-AI-002 接入说明](docs/ai-provider-integration.md)。自动化测试只使用 Mock/本地 HTTP，真实提供商验证需另行记录。
 
+只读业务 Tool Calling 入口为 `POST /api/ai/routes/recommend/tools`，由模型选择查询本人宠物和真实路线，Java限制权限、调用次数及总时限。架构、时序和初学者说明见 [PET-AI-003](docs/ai-tool-calling.md)；真实提供商工具联调尚未验证。
+
 > 当前实现的是**按路线维度的库存与预约**，尚未实现同一路线按日期/场次独立库存。JWT 已通过数据库 auth_version、当前账号状态与角色执行动态权限校验，详见 [动态撤权说明](docs/jwt-revocation.md)。
 
 ## 关键实现

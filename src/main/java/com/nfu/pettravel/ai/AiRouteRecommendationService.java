@@ -14,6 +14,7 @@ import com.nfu.pettravel.mapper.CampRouteMapper;
 import com.nfu.pettravel.mapper.PetInfoMapper;
 import com.nfu.pettravel.utils.UserContext;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
@@ -44,22 +45,8 @@ public class AiRouteRecommendationService {
         if (userId == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-        PetInfo pet = pets.selectOne(Wrappers.<PetInfo>lambdaQuery()
-                .eq(PetInfo::getId, request.petId()).eq(PetInfo::getUserId, userId).eq(PetInfo::getIsDeleted, 0));
-        if (pet == null) {
-            throw new BusinessException(ErrorCode.PET_NOT_FOUND);
-        }
-        if (pet.getVaccineStatus() == null || !pet.getVaccineStatus().isEligible()) {
-            throw new BusinessException(ErrorCode.PET_NOT_ELIGIBLE);
-        }
-        // Read-only, bounded SQL. This does not reserve stock, use the hot cache, or hold a DB transaction for the LLM.
-        List<Route> candidates = routes.selectList(Wrappers.<CampRoute>lambdaQuery()
-                        .select(CampRoute::getId, CampRoute::getTitle, CampRoute::getPrice)
-                        .eq(CampRoute::getStatus, 1).eq(CampRoute::getIsDeleted, 0)
-                        .gt(CampRoute::getAvailableStock, 0).ge(CampRoute::getPrice, BigDecimal.ZERO)
-                        .le(CampRoute::getPrice, request.budget())
-                        .orderByAsc(CampRoute::getPrice, CampRoute::getId).last("LIMIT " + CANDIDATE_LIMIT))
-                .stream().map(route -> new Route(route.getId().toString(), route.getTitle(), route.getPrice())).toList();
+        PetInfo pet = requirePet(userId, request.petId());
+        List<Route> candidates = findCandidates(request.budget());
         if (candidates.isEmpty()) {
             return new RouteRecommendationResponse(Mode.NO_CANDIDATES, null, List.of());
         }
@@ -88,7 +75,32 @@ public class AiRouteRecommendationService {
         }
     }
 
-    private List<Route> validateOutput(String output, List<Route> candidates) throws JsonProcessingException {
+    @Transactional(readOnly = true, timeout = 2)
+    public PetInfo requirePet(Long userId, Long petId) {
+        PetInfo pet = pets.selectOne(Wrappers.<PetInfo>lambdaQuery()
+                .eq(PetInfo::getId, petId).eq(PetInfo::getUserId, userId).eq(PetInfo::getIsDeleted, 0));
+        if (pet == null) {
+            throw new BusinessException(ErrorCode.PET_NOT_FOUND);
+        }
+        if (pet.getVaccineStatus() == null || !pet.getVaccineStatus().isEligible()) {
+            throw new BusinessException(ErrorCode.PET_NOT_ELIGIBLE);
+        }
+        return pet;
+    }
+
+    @Transactional(readOnly = true, timeout = 2)
+    public List<Route> findCandidates(BigDecimal budget) {
+        // No DB transaction is held while waiting for the LLM.
+        return routes.selectList(Wrappers.<CampRoute>lambdaQuery()
+                        .select(CampRoute::getId, CampRoute::getTitle, CampRoute::getPrice)
+                        .eq(CampRoute::getStatus, 1).eq(CampRoute::getIsDeleted, 0)
+                        .gt(CampRoute::getAvailableStock, 0).ge(CampRoute::getPrice, BigDecimal.ZERO)
+                        .le(CampRoute::getPrice, budget)
+                        .orderByAsc(CampRoute::getPrice, CampRoute::getId).last("LIMIT " + CANDIDATE_LIMIT))
+                .stream().map(route -> new Route(route.getId().toString(), route.getTitle(), route.getPrice())).toList();
+    }
+
+    List<Route> validateOutput(String output, List<Route> candidates) throws JsonProcessingException {
         if (output == null || output.length() > 4096) {
             throw new IllegalArgumentException("Invalid model response");
         }
@@ -113,15 +125,17 @@ public class AiRouteRecommendationService {
         return List.copyOf(selected);
     }
 
-    private RouteRecommendationResponse fallback(List<Route> candidates, FallbackReason reason) {
+    RouteRecommendationResponse fallback(List<Route> candidates, FallbackReason reason) {
         return new RouteRecommendationResponse(Mode.RULE_FALLBACK, reason,
                 candidates.stream().limit(RESULT_LIMIT).toList());
     }
 
-    private boolean isTimeout(Throwable failure) {
+    boolean isTimeout(Throwable failure) {
         for (int depth = 0; failure != null && depth < 10; depth++, failure = failure.getCause()) {
             if (failure instanceof SocketTimeoutException || failure instanceof HttpTimeoutException
-                    || failure instanceof java.util.concurrent.TimeoutException) {
+                    || failure instanceof java.util.concurrent.TimeoutException
+                    || failure instanceof java.sql.SQLTimeoutException
+                    || failure instanceof org.springframework.dao.QueryTimeoutException) {
                 return true;
             }
         }
