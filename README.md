@@ -15,6 +15,8 @@ Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Red
 - **通知与上传**：WebSocket 管理端订单通知、图片上传至阿里云 OSS。
 - **AI 路线推荐**：从本人宠物与真实路线候选出发，调用 Spring AI 排序并验证返回 ID；缺少配置、超时或非法响应时明确降级。默认关闭真实模型调用，详见 [配置与核心调用链](docs/ai-route-recommendation.md)。
 
+模型协议联调、HTTP 总时限与手动真实冒烟流程见 [PET-AI-002 接入说明](docs/ai-provider-integration.md)。自动化测试只使用 Mock/本地 HTTP，真实提供商验证需另行记录。
+
 > 当前实现的是**按路线维度的库存与预约**，尚未实现同一路线按日期/场次独立库存。JWT 已通过数据库 auth_version、当前账号状态与角色执行动态权限校验，详见 [动态撤权说明](docs/jwt-revocation.md)。
 
 ## 关键实现
