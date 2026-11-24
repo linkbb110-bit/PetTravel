@@ -42,12 +42,15 @@ public class AiToolRecommendationService {
     private final AiRouteRecommendationService data;
     private final AiModelProperties properties;
     private final ObjectProvider<ChatModel> models;
+    private final AiMetrics metrics;
     private final ExecutorService workers;
     private final ToolCallingManager manager = DefaultToolCallingManager.builder()
             .toolExecutionExceptionProcessor(DefaultToolExecutionExceptionProcessor.builder().alwaysThrow(true).build()).build();
 
-    public AiToolRecommendationService(AiRouteRecommendationService data, AiModelProperties properties, ObjectProvider<ChatModel> models) {
+    public AiToolRecommendationService(AiRouteRecommendationService data, AiModelProperties properties,
+                                       ObjectProvider<ChatModel> models, AiMetrics metrics) {
         this.data = data; this.properties = properties; this.models = models;
+        this.metrics = metrics;
         AtomicInteger sequence = new AtomicInteger();
         this.workers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.MILLISECONDS, new SynchronousQueue<>(), task -> {
             Thread thread = new Thread(task, "pettravel-tools-" + sequence.incrementAndGet()); thread.setDaemon(true); return thread;
@@ -95,7 +98,7 @@ public class AiToolRecommendationService {
             model = AiModelConfiguration.createModel(properties, key, session::remaining);
         }
         ChatClient client = ChatClient.create(model);
-        ToolCallback[] callbacks = ToolCallbacks.from(new AiReadOnlyTools(data));
+        ToolCallback[] callbacks = ToolCallbacks.from(new AiReadOnlyTools(data, metrics));
         ToolCallingChatOptions options = ToolCallingChatOptions.builder().toolCallbacks(callbacks)
                 .internalToolExecutionEnabled(false).toolContext(Map.of(AiToolSession.CONTEXT_KEY, session)).build();
         List<Message> messages = List.of(new SystemMessage(SYSTEM), new UserMessage(JSON.writeValueAsString(
@@ -108,7 +111,7 @@ public class AiToolRecommendationService {
             Duration callBudget = remaining.compareTo(properties.httpTimeout()) < 0 ? remaining : properties.httpTimeout();
             long started = System.nanoTime();
             ChatResponse response;
-            try { response = client.prompt(prompt).call().chatResponse(); }
+            try { response = metrics.chat("routes-tools", () -> client.prompt(prompt).call().chatResponse()); }
             catch (RuntimeException failed) {
                 // As in the original ranking gateway, body cancellation may look like a JSON/I/O error.
                 if (System.nanoTime() - started >= callBudget.toNanos()) throw AiToolSession.timeout();

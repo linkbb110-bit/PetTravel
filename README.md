@@ -21,6 +21,8 @@ Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Red
 
 宠物出行知识问答入口为 `POST /api/ai/knowledge/ask`。使用独立语料和内存向量索引，回答附可核对的来源。配置、接口和资料维护见 [PET-AI-004](docs/ai-knowledge-rag.md)。
 
+中文评测、索引预热与恢复、模型配置及观测指标见 [PET-AI-005](docs/ai-evaluation-and-index.md)。
+
 > 当前实现的是**按路线维度的库存与预约**，尚未实现同一路线按日期/场次独立库存。JWT 已通过数据库 auth_version、当前账号状态与角色执行动态权限校验，详见 [动态撤权说明](docs/jwt-revocation.md)。
 
 ## 关键实现

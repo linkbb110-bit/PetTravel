@@ -196,6 +196,19 @@
     <build>
         <plugins>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <excludedEnvironmentVariables>
+                        <excludedEnvironmentVariable>PETTRAVEL_AI_API_KEY</excludedEnvironmentVariable>
+                        <excludedEnvironmentVariable>PETTRAVEL_AI_EMBEDDING_API_KEY</excludedEnvironmentVariable>
+                    </excludedEnvironmentVariables>
+                    <systemPropertyVariables>
+                        <pettravel.ai.knowledge.warmup>false</pettravel.ai.knowledge.warmup>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+            <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>

@@ -31,9 +31,12 @@ pettravel:
       enabled: ${PETTRAVEL_AI_KNOWLEDGE_ENABLED:false}
       directory: ${PETTRAVEL_AI_KNOWLEDGE_DIRECTORY:}
       embedding-model: ${PETTRAVEL_AI_EMBEDDING_MODEL:}
+      embedding-base-url: ${PETTRAVEL_AI_EMBEDDING_BASE_URL:}
       embeddings-path: ${PETTRAVEL_AI_EMBEDDINGS_PATH:/v1/embeddings}
       dimensions: ${PETTRAVEL_AI_EMBEDDING_DIMENSIONS:1536}
       similarity-threshold: ${PETTRAVEL_AI_KNOWLEDGE_THRESHOLD:0.65}
+      index-file: ${PETTRAVEL_AI_KNOWLEDGE_INDEX_FILE:}
+      warmup: ${PETTRAVEL_AI_KNOWLEDGE_WARMUP:false}
   jwt:
     secret: ${JWT_SECRET}
     expiration: ${JWT_EXPIRATION:7d}

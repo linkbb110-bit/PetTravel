@@ -30,14 +30,20 @@ public final class SpringAiRouteRankingModel {
     private final ChatClient chatClient;
     private final Duration timeout;
     private final String modelName;
+    private final AiMetrics metrics;
 
     public SpringAiRouteRankingModel(ChatModel model) {
         this(model, Duration.ofSeconds(8), "supplied-model");
     }
 
     public SpringAiRouteRankingModel(ChatModel model, Duration timeout, String modelName) {
+        this(model, timeout, modelName, null);
+    }
+
+    SpringAiRouteRankingModel(ChatModel model, Duration timeout, String modelName, AiMetrics metrics) {
         this.chatClient = model == null ? null : ChatClient.create(model);
         this.timeout = timeout;
+        this.metrics = metrics;
         String safeName = modelName == null ? "unspecified" : modelName.replaceAll("[^a-zA-Z0-9._:/-]", "_");
         this.modelName = safeName.substring(0, Math.min(safeName.length(), 128));
     }
@@ -54,8 +60,9 @@ public final class SpringAiRouteRankingModel {
         ChatResponse response = null;
         try {
             // Direct messages preserve literal JSON/braces. No tools or template expansion.
-            response = chatClient.prompt(new Prompt(List.of(new SystemMessage(SYSTEM), new UserMessage(payload))))
-                    .call().chatResponse();
+            var prompt = new Prompt(List.of(new SystemMessage(SYSTEM), new UserMessage(payload)));
+            response = metrics == null ? chatClient.prompt(prompt).call().chatResponse()
+                    : metrics.chat("routes", () -> chatClient.prompt(prompt).call().chatResponse());
             return response == null || response.getResult() == null || response.getResult().getOutput() == null
                     ? null : response.getResult().getOutput().getText();
         } catch (RuntimeException failure) {

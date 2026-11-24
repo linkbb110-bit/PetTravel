@@ -10,11 +10,20 @@ import static com.nfu.pettravel.ai.RouteRecommendationResponse.Route;
 /** Not a Spring bean: callbacks exist only for the tool-enabled request. */
 public final class AiReadOnlyTools {
     private final AiRouteRecommendationService data;
-    public AiReadOnlyTools(AiRouteRecommendationService data) { this.data = data; }
+    private final AiMetrics metrics;
+
+    public AiReadOnlyTools(AiRouteRecommendationService data, AiMetrics metrics) {
+        this.data = data;
+        this.metrics = metrics;
+    }
 
     @Tool(name = "getMyPetInfo", description = "Read only the authenticated user's requested pet. Returns breed, age in months, vaccine status and self-reported tags. No owner ID or private name.")
     public PetView getMyPetInfo(@ToolParam(description = "Positive integer pet ID as a string; must equal the request petId") String petId,
                                ToolContext context) {
+        return metrics.measure("tool", "getMyPetInfo", () -> readPet(petId, context));
+    }
+
+    private PetView readPet(String petId, ToolContext context) {
         AiToolSession session = session(context);
         session.enter();
         if (petId == null || !petId.matches("[1-9][0-9]{0,18}") || Long.parseLong(petId) != session.petId)
@@ -27,6 +36,10 @@ public final class AiReadOnlyTools {
     @Tool(name = "searchAvailableRoutes", description = "Read real active non-deleted routes with positive route-level stock. Returns at most 20 candidate IDs, titles and prices. No location, date, suitability or booking guarantee.")
     public List<Route> searchAvailableRoutes(@ToolParam(description = "Nonnegative plain decimal budget string, at most 2 fraction digits, no greater than the request budget") String budget,
                                             ToolContext context) {
+        return metrics.measure("tool", "searchAvailableRoutes", () -> search(budget, context));
+    }
+
+    private List<Route> search(String budget, ToolContext context) {
         AiToolSession session = session(context);
         session.enter();
         if (budget == null || !budget.matches("(?:0|[1-9][0-9]{0,6})(?:\\.[0-9]{1,2})?"))

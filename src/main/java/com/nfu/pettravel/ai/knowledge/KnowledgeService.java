@@ -1,5 +1,6 @@
 package com.nfu.pettravel.ai.knowledge;
 
+import com.nfu.pettravel.ai.AiMetrics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
@@ -10,6 +11,8 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.document.Document;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -40,6 +43,7 @@ final class KnowledgeService {
     private final KnowledgeRetriever retriever;
     private final ChatClient client;
     private final Duration timeout;
+    private final AiMetrics metrics;
     private final ExecutorService workers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new SynchronousQueue<>(), task -> {
                 Thread worker = new Thread(task, "pettravel-knowledge");
@@ -47,13 +51,20 @@ final class KnowledgeService {
                 return worker;
             }, new ThreadPoolExecutor.AbortPolicy());
 
-    KnowledgeService(KnowledgeRetriever retriever, ChatModel chat, Duration timeout) {
+    KnowledgeService(KnowledgeRetriever retriever, ChatModel chat, Duration timeout, AiMetrics metrics) {
         this.retriever = retriever;
         this.client = chat == null ? null : ChatClient.create(chat);
         this.timeout = timeout;
+        this.metrics = metrics;
     }
 
     KnowledgeAnswer ask(String question) {
+        KnowledgeAnswer answer = run(question);
+        metrics.result("knowledge", answer.mode().name());
+        return answer;
+    }
+
+    private KnowledgeAnswer run(String question) {
         if (retriever == null || client == null) return result(Mode.NOT_CONFIGURED);
         Future<KnowledgeAnswer> future;
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -96,8 +107,8 @@ final class KnowledgeService {
         if (allowed.isEmpty()) return result(Mode.INSUFFICIENT_KNOWLEDGE);
         checkDeadline(deadline);
         var options = ToolCallingChatOptions.builder().internalToolExecutionEnabled(false).build();
-        var response = client.prompt(new Prompt(List.of(new SystemMessage(SYSTEM), new UserMessage(json)), options))
-                .call().chatResponse();
+        var prompt = new Prompt(List.of(new SystemMessage(SYSTEM), new UserMessage(json)), options);
+        var response = metrics.chat("knowledge", () -> client.prompt(prompt).call().chatResponse());
         checkDeadline(deadline);
         if (response == null || response.getResults().size() != 1 || response.getResult().getOutput().hasToolCalls()) {
             return result(Mode.INVALID_RESPONSE);
@@ -162,6 +173,12 @@ final class KnowledgeService {
     @PreDestroy
     void close() {
         workers.shutdownNow();
+        if (retriever instanceof InMemoryKnowledgeRetriever index) index.close();
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    void warmup() {
+        if (retriever instanceof InMemoryKnowledgeRetriever index) index.warmup();
     }
 
     private record Input(String question, List<Evidence> passages) { }

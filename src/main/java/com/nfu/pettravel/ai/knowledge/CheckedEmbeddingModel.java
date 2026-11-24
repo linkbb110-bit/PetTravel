@@ -1,5 +1,6 @@
 package com.nfu.pettravel.ai.knowledge;
 
+import com.nfu.pettravel.ai.AiMetrics;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -14,17 +15,36 @@ import java.util.Map;
 final class CheckedEmbeddingModel implements EmbeddingModel {
     private final EmbeddingModel delegate;
     private final int dimensions;
+    private final AiMetrics metrics;
     private Map<String, float[]> importVectors = Map.of();
 
     CheckedEmbeddingModel(EmbeddingModel delegate, int dimensions) {
+        this(delegate, dimensions, null);
+    }
+
+    CheckedEmbeddingModel(EmbeddingModel delegate, int dimensions, AiMetrics metrics) {
         this.delegate = delegate;
         this.dimensions = dimensions;
+        this.metrics = metrics;
     }
 
     @Override
     public EmbeddingResponse call(EmbeddingRequest request) {
+        return call(request, "query");
+    }
+
+    private EmbeddingResponse call(EmbeddingRequest request, String scope) {
         if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-        var response = delegate.call(request);
+        if (metrics == null) return checkedResponse(request, delegate.call(request));
+        return metrics.measure("embedding", scope, () -> {
+            var response = delegate.call(request);
+            var checked = checkedResponse(request, response);
+            if (response.getMetadata() != null) metrics.tokens("embedding-" + scope, response.getMetadata().getUsage());
+            return checked;
+        });
+    }
+
+    private EmbeddingResponse checkedResponse(EmbeddingRequest request, EmbeddingResponse response) {
         int size = request.getInstructions().size();
         if (response == null || response.getResults().size() != size) throw invalidEmbedding();
         var ordered = new Embedding[size];
@@ -43,15 +63,17 @@ final class CheckedEmbeddingModel implements EmbeddingModel {
         return vector;
     }
 
-    // SimpleVectorStore calls embed(Document) per chunk. Supply each vector from the bounded batch.
-    void importDocuments(List<Document> chunks, java.util.function.Consumer<List<Document>> add) {
+    List<float[]> encodeBatch(List<Document> chunks) {
+        var inputs = chunks.stream().map(Document::getText).toList();
+        return call(new EmbeddingRequest(inputs, org.springframework.ai.embedding.EmbeddingOptions.builder().build()), "index")
+                .getResults().stream().map(Embedding::getOutput).toList();
+    }
+
+    // SimpleVectorStore calls embed(Document) per chunk. Supply its already validated vector.
+    void importDocuments(List<Document> chunks, List<float[]> vectors, java.util.function.Consumer<List<Document>> add) {
         try {
             var pending = new HashMap<String, float[]>();
-            for (int offset = 0; offset < chunks.size(); offset += 16) {
-                var batch = chunks.subList(offset, Math.min(offset + 16, chunks.size()));
-                var vectors = embed(batch.stream().map(Document::getText).toList());
-                for (int i = 0; i < batch.size(); i++) pending.put(batch.get(i).getId(), vectors.get(i));
-            }
+            for (int i = 0; i < chunks.size(); i++) pending.put(chunks.get(i).getId(), vectors.get(i));
             importVectors = pending;
             add.accept(chunks);
         } finally {

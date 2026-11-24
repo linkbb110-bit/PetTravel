@@ -1,6 +1,7 @@
 package com.nfu.pettravel.ai.knowledge;
 
 import com.nfu.pettravel.ai.AiModelConfiguration;
+import com.nfu.pettravel.ai.AiMetrics;
 import com.nfu.pettravel.ai.AiModelProperties;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.document.MetadataMode;
@@ -20,33 +21,47 @@ import org.springframework.util.StringUtils;
 class KnowledgeConfiguration {
     @Bean
     KnowledgeService knowledgeService(KnowledgeCorpus corpus, KnowledgeProperties properties, AiModelProperties ai,
-                                      ObjectProvider<ChatModel> chats, ObjectProvider<EmbeddingModel> embeddings) {
+                                      ObjectProvider<ChatModel> chats, ObjectProvider<EmbeddingModel> embeddings, AiMetrics metrics) {
         if (!properties.enabled() || !ai.enabled() || !"openai-compatible".equals(ai.provider())) {
-            return new KnowledgeService(null, null, ai.requestTimeout());
+            return new KnowledgeService(null, null, ai.requestTimeout(), metrics);
         }
         var chat = chats.getIfAvailable();
         var embedding = embeddings.getIfAvailable();
+        String identity = null;
         String chatKey = System.getenv("PETTRAVEL_AI_API_KEY");
         if (chat == null && StringUtils.hasText(chatKey) && StringUtils.hasText(ai.model())) {
             chat = AiModelConfiguration.createModel(ai, chatKey);
         }
         if (embedding == null && chat != null && StringUtils.hasText(properties.embeddingModel())) {
-            String key = System.getenv("PETTRAVEL_AI_EMBEDDING_API_KEY");
-            if (!StringUtils.hasText(key)) key = chatKey;
+            String key = embeddingKey(embeddingBaseUrl(ai, properties), ai.baseUrl(),
+                    System.getenv("PETTRAVEL_AI_EMBEDDING_API_KEY"), chatKey);
             if (StringUtils.hasText(key)) {
                 embedding = createEmbedding(ai, properties, key);
+                identity = KnowledgeCorpus.JSON.createArrayNode().add(ai.provider())
+                        .add(embeddingBaseUrl(ai, properties)).add(properties.embeddingsPath())
+                        .add(properties.embeddingModel()).toString();
             }
         }
-        KnowledgeRetriever retriever = embedding == null ? null : new InMemoryKnowledgeRetriever(corpus, embedding, properties);
-        return new KnowledgeService(retriever, chat, ai.requestTimeout());
+        KnowledgeRetriever retriever = embedding == null || chat == null ? null
+                : new InMemoryKnowledgeRetriever(corpus, embedding, properties, identity, metrics);
+        return new KnowledgeService(retriever, chat, ai.requestTimeout(), metrics);
     }
 
     static EmbeddingModel createEmbedding(AiModelProperties ai, KnowledgeProperties properties, String key) {
-        OpenAiApi api = OpenAiApi.builder().baseUrl(ai.baseUrl()).apiKey(key)
+        OpenAiApi api = OpenAiApi.builder().baseUrl(embeddingBaseUrl(ai, properties)).apiKey(key)
                 .embeddingsPath(properties.embeddingsPath())
                 .restClientBuilder(AiModelConfiguration.providerRestClient(ai, ai::httpTimeout)).build();
         return new OpenAiEmbeddingModel(api, MetadataMode.NONE,
                 OpenAiEmbeddingOptions.builder().model(properties.embeddingModel()).build(),
                 RetryTemplate.builder().maxAttempts(1).noBackoff().build());
+    }
+
+    private static String embeddingBaseUrl(AiModelProperties ai, KnowledgeProperties properties) {
+        return StringUtils.hasText(properties.embeddingBaseUrl()) ? properties.embeddingBaseUrl() : ai.baseUrl();
+    }
+
+    static String embeddingKey(String embeddingBase, String chatBase, String dedicatedKey, String chatKey) {
+        if (StringUtils.hasText(dedicatedKey)) return dedicatedKey;
+        return embeddingBase.equals(chatBase) ? chatKey : null;
     }
 }

@@ -22,20 +22,21 @@ import java.util.function.Supplier;
 @EnableConfigurationProperties(AiModelProperties.class)
 public class AiModelConfiguration {
     @Bean
-    SpringAiRouteRankingModel routeRankingModel(AiModelProperties properties, ObjectProvider<ChatModel> models) {
+    SpringAiRouteRankingModel routeRankingModel(AiModelProperties properties, ObjectProvider<ChatModel> models,
+                                               ObjectProvider<AiMetrics> metrics) {
         if (!properties.enabled() || !"openai-compatible".equals(properties.provider())) {
             return new SpringAiRouteRankingModel(null);
         }
         ChatModel suppliedModel = models.getIfAvailable();
         if (suppliedModel != null) {
-            return new SpringAiRouteRankingModel(suppliedModel, properties.httpTimeout(), properties.model());
+            return new SpringAiRouteRankingModel(suppliedModel, properties.httpTimeout(), properties.model(), metrics.getIfAvailable());
         }
         // Credentials are read only from this environment variable, never from requests or YAML values.
         String key = System.getenv("PETTRAVEL_AI_API_KEY");
         if (!StringUtils.hasText(key) || !StringUtils.hasText(properties.model())) {
             return new SpringAiRouteRankingModel(null);
         }
-        return new SpringAiRouteRankingModel(createModel(properties, key), properties.httpTimeout(), properties.model());
+        return new SpringAiRouteRankingModel(createModel(properties, key), properties.httpTimeout(), properties.model(), metrics.getIfAvailable());
     }
 
     public static ChatModel createModel(AiModelProperties properties, String key) {
