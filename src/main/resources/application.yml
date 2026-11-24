@@ -27,6 +27,13 @@ pettravel:
     connect-timeout: ${PETTRAVEL_AI_CONNECT_TIMEOUT:2s}
     read-timeout: ${PETTRAVEL_AI_READ_TIMEOUT:8s}
     request-timeout: ${PETTRAVEL_AI_REQUEST_TIMEOUT:10s}
+    knowledge:
+      enabled: ${PETTRAVEL_AI_KNOWLEDGE_ENABLED:false}
+      directory: ${PETTRAVEL_AI_KNOWLEDGE_DIRECTORY:}
+      embedding-model: ${PETTRAVEL_AI_EMBEDDING_MODEL:}
+      embeddings-path: ${PETTRAVEL_AI_EMBEDDINGS_PATH:/v1/embeddings}
+      dimensions: ${PETTRAVEL_AI_EMBEDDING_DIMENSIONS:1536}
+      similarity-threshold: ${PETTRAVEL_AI_KNOWLEDGE_THRESHOLD:0.65}
   jwt:
     secret: ${JWT_SECRET}
     expiration: ${JWT_EXPIRATION:7d}
@@ -37,6 +44,7 @@ logging:
   level:
     # The upstream model can include the full Prompt in WARN messages for empty provider responses.
     org.springframework.ai.openai.OpenAiChatModel: ERROR
+    org.springframework.ai.openai.OpenAiEmbeddingModel: ERROR
 
 aliyun:
   oss:

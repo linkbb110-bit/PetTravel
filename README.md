@@ -19,6 +19,8 @@ Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Red
 
 只读业务 Tool Calling 入口为 `POST /api/ai/routes/recommend/tools`，由模型选择查询本人宠物和真实路线，Java限制权限、调用次数及总时限。架构、时序和初学者说明见 [PET-AI-003](docs/ai-tool-calling.md)；真实提供商工具联调尚未验证。
 
+宠物出行知识问答入口为 `POST /api/ai/knowledge/ask`。使用独立语料和内存向量索引，回答附可核对的来源。配置、接口和资料维护见 [PET-AI-004](docs/ai-knowledge-rag.md)。
+
 > 当前实现的是**按路线维度的库存与预约**，尚未实现同一路线按日期/场次独立库存。JWT 已通过数据库 auth_version、当前账号状态与角色执行动态权限校验，详见 [动态撤权说明](docs/jwt-revocation.md)。
 
 ## 关键实现

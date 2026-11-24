@@ -38,28 +38,33 @@ public class AiModelConfiguration {
         return new SpringAiRouteRankingModel(createModel(properties, key), properties.httpTimeout(), properties.model());
     }
 
-    static ChatModel createModel(AiModelProperties properties, String key) {
+    public static ChatModel createModel(AiModelProperties properties, String key) {
         return createModel(properties, key, properties::httpTimeout);
     }
 
     static ChatModel createModel(AiModelProperties properties, String key, Supplier<Duration> remainingBudget) {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER).build();
         OpenAiApi api = OpenAiApi.builder().baseUrl(properties.baseUrl()).apiKey(key)
                 .completionsPath(properties.completionsPath())
-                .restClientBuilder(RestClient.builder().requestFactory((uri, method) -> {
-                            Duration remaining = remainingBudget.get();
-                            JdkClientHttpRequestFactory requests = new JdkClientHttpRequestFactory(client);
-                            requests.setReadTimeout(remaining.compareTo(properties.httpTimeout()) < 0
-                                    ? remaining : properties.httpTimeout());
-                            return requests.createRequest(uri, method);
-                        })
-                        .defaultStatusHandler(HttpStatusCode::is3xxRedirection, (request, response) -> {
-                            throw new RestClientException("AI provider redirects are not allowed");
-                        })).build();
+                .restClientBuilder(providerRestClient(properties, remainingBudget)).build();
         return OpenAiChatModel.builder().openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder().model(properties.model()).temperature(0.0)
                         .maxTokens(256).internalToolExecutionEnabled(false).build())
                 .retryTemplate(RetryTemplate.builder().maxAttempts(1).noBackoff().build()).build();
+    }
+
+    public static RestClient.Builder providerRestClient(AiModelProperties properties, Supplier<Duration> remainingBudget) {
+        HttpClient client = HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+        return RestClient.builder()
+                .requestFactory((uri, method) -> {
+                    Duration remaining = remainingBudget.get();
+                    JdkClientHttpRequestFactory requests = new JdkClientHttpRequestFactory(client);
+                    requests.setReadTimeout(remaining.compareTo(properties.httpTimeout()) < 0
+                            ? remaining : properties.httpTimeout());
+                    return requests.createRequest(uri, method);
+                })
+                .defaultStatusHandler(HttpStatusCode::is3xxRedirection, (request, response) -> {
+                    throw new RestClientException("AI provider redirects are not allowed");
+                });
     }
 }
