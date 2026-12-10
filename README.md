@@ -2,6 +2,11 @@
 
 基于 Spring Boot 3 的携宠出游路线预约管理系统后端，围绕路线预约、订单流转及并发库存一致性开展实现与测试。
 
+- [本地启动与接口体验](docs/development.md)
+- [当前进度与项目路线图](docs/roadmap.md)
+- [验证流程与结果](docs/verification.md)
+- [贡献与 PR 提交指南](CONTRIBUTING.md)
+
 ## 技术栈
 
 Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Redis / Lua · JWT · WebSocket · Flyway · 阿里云 OSS · Apache POI · JUnit 5 / Testcontainers
@@ -34,7 +39,17 @@ Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Red
 
 库存实现与数据库迁移细节见 [库存一致性说明](docs/inventory-consistency-runbook.md)。
 
-## 本地运行
+## 快速启动
+
+准备 JDK 17 和 Docker Desktop，在仓库根目录打开 PowerShell。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
+```
+
+应用启动后打开 [接口调试页](http://127.0.0.1:18080/doc.html)。在第二个 PowerShell 窗口用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-local.ps1` 创建并检验演示数据。完整步骤见 [本地开发指南](docs/development.md)。
+
+## 手动连接自备依赖
 
 要求：JDK 17、MySQL 8.x、Redis 7.x、Maven（可使用仓库自带的 `mvnw.cmd`）。涉及 OSS 上传时需要有效的 OSS 配置。
 

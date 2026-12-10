@@ -1,0 +1,37 @@
+name: pettravel-local
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: pettravel_local
+      MYSQL_USER: pettravel_local
+      MYSQL_PASSWORD: local-demo-only
+    ports:
+      - "127.0.0.1:13318:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docs/mysql-baseline.sql:/docker-entrypoint-initdb.d/01-baseline.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u $$MYSQL_USER -D $$MYSQL_DATABASE -e 'SELECT 1 FROM sys_user LIMIT 1'"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "127.0.0.1:16389:6379"
+    volumes:
+      - redis-data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mysql-data:
+  redis-data:

@@ -1,0 +1,21 @@
+name: 功能提议
+description: 定义业务目标和验收标准
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 业务问题与范围
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 填写成功行为、异常行为、权限限制和可验证的结果。
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依赖与发布风险
