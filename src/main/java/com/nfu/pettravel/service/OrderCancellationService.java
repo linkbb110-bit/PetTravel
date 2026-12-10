@@ -5,6 +5,10 @@ import com.nfu.pettravel.inventory.InventoryGateway;
 import com.nfu.pettravel.service.impl.OrderCancellationTransactionService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.time.LocalDateTime;
 
 @Service
 @Slf4j
@@ -26,19 +30,58 @@ public class OrderCancellationService {
     }
 
     public boolean cancel(long orderId, Long expectedUserId) {
-        CancelledOrder result = transactionService.cancelWaitPay(orderId, expectedUserId);
+        return releaseAfterCommit(transactionService.cancelWaitPay(orderId, expectedUserId));
+    }
+
+    /**
+     * 使用扫描的截止快照关闭待支付订单。只有实际发生关单时才安排库存释放。
+     *
+     * @param orderId 订单编号
+     * @param expiredCutoff 已到期订单的创建时间上界
+     * @return 本次赢得订单状态更新时为 true
+     */
+    public boolean closeExpired(long orderId, LocalDateTime expiredCutoff) {
+        return releaseAfterCommit(transactionService.closeExpiredWaitPay(orderId, expiredCutoff));
+    }
+
+    private boolean releaseAfterCommit(CancelledOrder result) {
         if (!result.cancelled()) {
             return false;
         }
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            // 取消可能加入外层事务，直到外层提交才对 Redis 执行不可回滚的释放。
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    releaseIfCommitted(result);
+                }
+            });
+        } else {
+            release(result);
+        }
+        return true;
+    }
+
+    private void releaseIfCommitted(CancelledOrder result) {
+        try {
+            // 外层事务可提交，但取消操作可能已随保存点回滚。
+            if (inventoryTaskService.hasCommittedOrderReleaseTask(result.orderId())) {
+                release(result);
+            }
+        } catch (RuntimeException lookupFailure) {
+            log.warn("Redis order release deferred after commit: orderId={}", result.orderId(), lookupFailure);
+        }
+    }
+
+    private void release(CancelledOrder result) {
         routeCacheService.evict();
         try {
             inventoryGateway.releaseOrder(result.routeId(), result.orderId(), 1);
-            inventoryTaskService.markOrderReleased(orderId);
+            inventoryTaskService.markOrderReleased(result.orderId());
         } catch (RuntimeException releaseFailure) {
             // MySQL task was committed together with cancellation; scheduled recovery will retry Redis.
             log.warn("Redis order release deferred: orderId={}, cause={}",
-                    orderId, releaseFailure.toString());
+                    result.orderId(), releaseFailure.toString());
         }
-        return true;
     }
 }

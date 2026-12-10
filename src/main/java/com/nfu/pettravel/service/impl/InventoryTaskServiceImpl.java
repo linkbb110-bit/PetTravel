@@ -43,7 +43,17 @@ public class InventoryTaskServiceImpl implements InventoryTaskService {
     }
 
     @Override
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public boolean hasCommittedOrderReleaseTask(long orderId) {
+        return taskMapper.exists(new LambdaQueryWrapper<InventoryCompensationTask>()
+                .eq(InventoryCompensationTask::getOrderId, orderId)
+                .eq(InventoryCompensationTask::getTaskType, InventoryTaskType.ORDER_RELEASE));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void markOrderReleased(long orderId) {
+        // afterCommit 回调仍可能绑定旧连接，释放完成记录需要新的提交边界。
         taskMapper.markSucceeded(orderId, InventoryTaskType.ORDER_RELEASE.getValue());
     }
 

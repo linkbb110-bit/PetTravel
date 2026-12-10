@@ -11,11 +11,13 @@ import com.nfu.pettravel.mapper.CampRouteMapper;
 import com.nfu.pettravel.mapper.PetInfoMapper;
 import com.nfu.pettravel.service.BookingTransactionService;
 import com.nfu.pettravel.service.InventoryTaskService;
+import com.nfu.pettravel.service.OrderPaymentWindow;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 
 @Service
 public class BookingTransactionServiceImpl implements BookingTransactionService {
@@ -23,16 +25,19 @@ public class BookingTransactionServiceImpl implements BookingTransactionService 
     private final CampRouteMapper routeMapper;
     private final PetInfoMapper petMapper;
     private final InventoryTaskService inventoryTaskService;
+    private final OrderPaymentWindow paymentWindow;
 
     public BookingTransactionServiceImpl(
             AppointmentOrderMapper orderMapper,
             CampRouteMapper routeMapper,
             PetInfoMapper petMapper,
-            InventoryTaskService inventoryTaskService) {
+            InventoryTaskService inventoryTaskService,
+            OrderPaymentWindow paymentWindow) {
         this.orderMapper = orderMapper;
         this.routeMapper = routeMapper;
         this.petMapper = petMapper;
         this.inventoryTaskService = inventoryTaskService;
+        this.paymentWindow = paymentWindow;
     }
 
     @Override
@@ -47,7 +52,8 @@ public class BookingTransactionServiceImpl implements BookingTransactionService 
             throw new BusinessException(ErrorCode.STOCK_INSUFFICIENT);
         }
 
-        LocalDateTime now = LocalDateTime.now();
+        // 现有 DATETIME 不保存小数秒，写入前截断，避免数据库舍入改变支付窗口。
+        LocalDateTime now = paymentWindow.now().truncatedTo(ChronoUnit.SECONDS);
         AppointmentOrder order = new AppointmentOrder();
         order.setId(orderId);
         order.setUserId(userId);

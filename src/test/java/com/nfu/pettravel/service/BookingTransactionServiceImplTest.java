@@ -15,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.LocalDateTime;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -35,7 +37,9 @@ class BookingTransactionServiceImplTest {
         routeMapper = mock(CampRouteMapper.class);
         petMapper = mock(PetInfoMapper.class);
         inventoryTaskService = mock(InventoryTaskService.class);
-        service = new BookingTransactionServiceImpl(orderMapper, routeMapper, petMapper, inventoryTaskService);
+        OrderPaymentWindow paymentWindow = mock(OrderPaymentWindow.class);
+        when(paymentWindow.now()).thenReturn(LocalDateTime.of(2026, 12, 10, 9, 0));
+        service = new BookingTransactionServiceImpl(orderMapper, routeMapper, petMapper, inventoryTaskService, paymentWindow);
     }
 
     @Test

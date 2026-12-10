@@ -10,6 +10,9 @@ import com.nfu.pettravel.service.InventoryTaskService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+import java.util.Objects;
+
 @Service
 public class OrderCancellationTransactionService {
     private final AppointmentOrderMapper orderMapper;
@@ -27,11 +30,30 @@ public class OrderCancellationTransactionService {
 
     @Transactional(rollbackFor = Exception.class)
     public CancelledOrder cancelWaitPay(long orderId, Long expectedUserId) {
+        return cancel(orderId, expectedUserId, null);
+    }
+
+    /**
+     * 关闭已到截止的待付订单，并在同一事务回补 MySQL 库存、登记 Redis 释放任务。
+     *
+     * @param orderId 订单编号
+     * @param expiredCutoff 已到期订单的创建时间上界
+     * @return 本次关单的结果
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public CancelledOrder closeExpiredWaitPay(long orderId, LocalDateTime expiredCutoff) {
+        return cancel(orderId, null, Objects.requireNonNull(expiredCutoff));
+    }
+
+    private CancelledOrder cancel(long orderId, Long expectedUserId, LocalDateTime expiredCutoff) {
         AppointmentOrder order = orderMapper.selectById(orderId);
         if (order == null || Integer.valueOf(1).equals(order.getIsDeleted())) {
             throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
         }
-        if (orderMapper.cancelWaitPay(orderId, expectedUserId) != 1) {
+        int changed = expiredCutoff == null
+                ? orderMapper.cancelWaitPay(orderId, expectedUserId)
+                : orderMapper.closeExpiredWaitPay(orderId, expiredCutoff);
+        if (changed != 1) {
             return CancelledOrder.alreadyHandled(orderId, order.getRouteId());
         }
         if (routeMapper.increaseStock(order.getRouteId(), 1) != 1) {

@@ -43,15 +43,35 @@
         </if>
     </update>
 
+    <update id="closeExpiredWaitPay">
+        UPDATE appointment_order
+        SET order_status = 2,
+            update_time = CURRENT_TIMESTAMP
+        WHERE id = #{orderId}
+          AND order_status = 0
+          AND is_deleted = 0
+          AND create_time &lt;= #{expiredCutoff}
+    </update>
+
+    <select id="lockOwnedOrderStatus" resultType="java.lang.Integer">
+        SELECT order_status
+        FROM appointment_order
+        WHERE id = #{orderId}
+          AND user_id = #{userId}
+          AND is_deleted = 0
+        FOR UPDATE
+    </select>
+
     <update id="markPaid">
         UPDATE appointment_order
         SET order_status = 1,
-            pay_time = CURRENT_TIMESTAMP,
-            update_time = CURRENT_TIMESTAMP
+            pay_time = #{paidAt},
+            update_time = #{paidAt}
         WHERE id = #{orderId}
           AND user_id = #{userId}
           AND order_status = 0
           AND is_deleted = 0
+          AND create_time &gt; #{expiredCutoff}
     </update>
 
     <update id="markCompleted">

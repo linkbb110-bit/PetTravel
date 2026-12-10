@@ -25,7 +25,7 @@ class AppointmentOrderServiceImplTest {
         order.setRouteId(33L);
         when(mapper.selectList(org.mockito.ArgumentMatchers.<Wrapper<AppointmentOrder>>any()))
                 .thenReturn(List.of(order));
-        AppointmentOrderServiceImpl service = new AppointmentOrderServiceImpl();
+        AppointmentOrderServiceImpl service = new AppointmentOrderServiceImpl(mock(OrderPaymentWindow.class));
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
         MockHttpServletResponse response = new MockHttpServletResponse();
 

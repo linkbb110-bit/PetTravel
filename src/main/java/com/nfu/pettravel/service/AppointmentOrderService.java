@@ -17,6 +17,14 @@ public interface AppointmentOrderService extends IService<AppointmentOrder> {
 
     List<AppointmentOrder> listOwnedOrders(long userId, Long before);
 
+    /**
+     * 确认本人订单的演示支付，已付或已核销订单的重试直接确认成功。
+     *
+     * @param orderId 订单编号
+     * @param userId 认证用户编号
+     * @return 支付确认成功时为 true
+     * @throws com.nfu.pettravel.exception.BusinessException 订单不可见、不可支付或已到截止时
+     */
     boolean pay(long orderId, long userId);
 
     boolean complete(long orderId);

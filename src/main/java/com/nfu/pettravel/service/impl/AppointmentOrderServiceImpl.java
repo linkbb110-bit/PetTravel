@@ -8,6 +8,7 @@ import com.nfu.pettravel.enums.OrderStatus;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.mapper.AppointmentOrderMapper;
 import com.nfu.pettravel.service.AppointmentOrderService;
+import com.nfu.pettravel.service.OrderPaymentWindow;
 import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.poi.ss.usermodel.Row;
@@ -15,11 +16,14 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 @Service
@@ -27,6 +31,12 @@ import java.util.List;
 public class AppointmentOrderServiceImpl
         extends ServiceImpl<AppointmentOrderMapper, AppointmentOrder>
         implements AppointmentOrderService {
+
+    private final OrderPaymentWindow paymentWindow;
+
+    public AppointmentOrderServiceImpl(OrderPaymentWindow paymentWindow) {
+        this.paymentWindow = paymentWindow;
+    }
 
     @Override
     public List<AppointmentOrder> listOwnedOrders(long userId, Long before) {
@@ -41,8 +51,21 @@ public class AppointmentOrderServiceImpl
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public boolean pay(long orderId, long userId) {
-        if (getBaseMapper().markPaid(orderId, userId) != 1) {
+        AppointmentOrderMapper mapper = getBaseMapper();
+        Integer status = mapper.lockOwnedOrderStatus(orderId, userId);
+        if (status == null) {
+            throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
+        }
+        if (status == OrderStatus.PAID.getCode() || status == OrderStatus.COMPLETED.getCode()) {
+            return true;
+        }
+
+        // 锁等待可能跨过支付截止，取得行锁后才采样时钟。
+        LocalDateTime decisionTime = paymentWindow.now();
+        if (mapper.markPaid(orderId, userId, paymentWindow.expiredCreationCutoff(decisionTime),
+                decisionTime.truncatedTo(ChronoUnit.SECONDS)) != 1) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
         }
         return true;
