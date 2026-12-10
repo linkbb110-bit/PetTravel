@@ -12,7 +12,7 @@ docker version
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
 ```
 
-等待终端出现 `Started PetTravelApplication`，再打开 [Knife4j](http://127.0.0.1:18080/doc.html) 或 [Swagger UI](http://127.0.0.1:18080/swagger-ui/index.html)。[OpenAPI JSON](http://127.0.0.1:18080/v3/api-docs) 可用于导入 API 客户端。本项目的演示入口是后端接口文档。
+等待终端出现 `Started PetTravelApplication`，再打开 [PetTravel 网页](http://127.0.0.1:18080/travel/index.html)。前端由 Spring Boot 同源提供，无需单独构建。开发者还可以使用 [Knife4j](http://127.0.0.1:18080/doc.html)、[Swagger UI](http://127.0.0.1:18080/swagger-ui/index.html) 和 [OpenAPI JSON](http://127.0.0.1:18080/v3/api-docs)。
 
 启动脚本为 `pettravel-local` 创建 MySQL 8.4 和 Redis 7.4，分别绑定 `127.0.0.1:13318` 和 `127.0.0.1:16389`。空卷首次导入 MySQL 基础结构，应用启动时由 Flyway 执行版本迁移。脚本为本次进程产生 JWT 密钥，并设定本地测试数据库、关闭模型和使用本地 OSS 占位配置。应用端口冲突时，可在命令末尾加 `-Port 18081`，验收时使用相同端口。
 
@@ -25,6 +25,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-local.ps1
 ```
 
 脚本先核对应用的本次启动标记，再在演示库注册两个随机账号、为演示管理员设置角色、创建宠物和路线，并执行预约、取消、支付状态变更和完成操作。成功后，随机账号与演示 ID 存在已被 Git 忽略的 `.local/demo-login.json`。再次执行会创建新的演示数据。支付接口在此链路中更新订单状态，外部支付网关联调是独立验收项。
+
+### 验收网页
+
+1. 从网页右上角登录。可使用演示文件的普通用户账号，也可注册新账号。
+2. 在「我的宠物」保存档案，按实际情况填写疫苗状态。预约要求使用所选账号下疫苗已完成的宠物。
+3. 在「探索路线」搜索和查看路线，并选择宠物预约。路线图片为示意。价格来自实际路线接口。
+4. 「我的订单」显示当前账号的订单。可取消待支付订单，或确认演示支付查看状态变化。刷新页面后仍可从数据库查看。
+5. 在「AI 出行助手」输入预算和需求，或提交知识问答。默认本地启动关闭模型，页面会显示降级或未配置状态。
+
+### 直接调用接口
 
 也可以在同一个窗口直接向应用发请求。
 

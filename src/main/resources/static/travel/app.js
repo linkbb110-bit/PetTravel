@@ -1,0 +1,375 @@
+import { currentSession, request, saveSession } from './api.js';
+import { button, empty, field, form, heading, input, link, node, option, price } from './ui.js';
+
+const page = document.querySelector('#page');
+const hero = document.querySelector('#hero');
+const account = document.querySelector('#account');
+const dialog = document.querySelector('#dialog');
+const dialogTitle = document.querySelector('#dialog-title');
+const dialogBody = document.querySelector('#dialog-body');
+const notice = document.querySelector('#notice');
+const screens = { routes: showRoutes, pets: showPets, orders: showOrders, assistant: showAssistant };
+const titles = { routes: '探索路线', pets: '我的宠物', orders: '我的订单', assistant: 'AI 出行助手' };
+const orderLabels = ['待支付', '已支付', '已取消', '已完成'];
+const art = ['woods', 'hills', 'lake'];
+const fallbackReasons = {
+    NOT_CONFIGURED: '模型尚未配置', TIMEOUT: '模型响应超时', UNAVAILABLE: '模型暂不可用',
+    INVALID_RESPONSE: '模型响应无法验证'
+};
+let pendingView;
+let noticeTimer;
+let selectedScreen;
+
+function notify(message) {
+    clearTimeout(noticeTimer);
+    notice.hidden = false;
+    notice.textContent = message;
+    noticeTimer = setTimeout(() => { notice.hidden = true; }, 6000);
+}
+
+function showDialog(title, ...content) {
+    dialogTitle.textContent = title;
+    dialogBody.replaceChildren(...content);
+    if (!dialog.open) dialog.showModal();
+}
+
+function go(screen) {
+    if (location.hash === '#' + screen) refresh();
+    else location.hash = screen;
+}
+
+document.querySelector('#close-dialog').addEventListener('click', () => dialog.close());
+dialog.addEventListener('close', () => {
+    if (!dialog.open) dialogBody.replaceChildren();
+});
+document.querySelector('#explore-button').addEventListener('click', () => {
+    page.scrollIntoView({ behavior: 'smooth' });
+    page.querySelector('input, button')?.focus({ preventScroll: true });
+});
+
+function drawAccount(session) {
+    account.replaceChildren(...(session ? [
+        node('span', { class: 'account-name', title: session.username }, session.username),
+        button('退出', () => {
+            saveSession(null);
+            if (dialog.open) dialog.close();
+            refresh();
+            notify('已退出登录。');
+        })
+    ] : [button('登录 / 注册', () => showAuth())]));
+}
+
+function showAuth(register = false) {
+    const title = register ? '注册 PetTravel' : '登录 PetTravel';
+    const username = input('username', { required: true, minlength: 3, maxlength: 50, autocomplete: 'username' });
+    const password = input('password', {
+        type: 'password', required: true, minlength: register ? 8 : undefined, maxlength: 100,
+        autocomplete: register ? 'new-password' : 'current-password'
+    });
+    const authForm = form([field('用户名', username), field('密码', password)], register ? '注册并登录' : '登录',
+        async data => {
+            const credentials = { username: data.username.trim(), password: data.password };
+            if (credentials.username.length < 3) throw new Error('用户名至少需要 3 个字符。');
+            if (register) await request('user/register', { method: 'POST', body: credentials });
+            const token = await request('user/login', { method: 'POST', body: credentials });
+            saveSession({ username: credentials.username, token });
+            dialog.close();
+            refresh();
+            notify(register ? '注册成功，已登录。' : '登录成功。');
+        });
+    showDialog(title, authForm, node('div', { class: 'dialog-switch' },
+        register ? '已有账号？' : '首次使用？', button(register ? '返回登录' : '创建账号', () => showAuth(!register), 'plain')));
+    username.focus();
+}
+
+function signInPrompt(description) {
+    return empty('登录后继续', description, button('登录 / 注册', () => showAuth(), 'primary'));
+}
+
+async function refresh() {
+    const screen = Object.hasOwn(screens, location.hash.slice(1)) ? location.hash.slice(1) : 'routes';
+    if (pendingView) pendingView.abort();
+    const view = new AbortController();
+    pendingView = view;
+    const session = currentSession();
+    if (selectedScreen && selectedScreen !== screen) window.scrollTo(0, 0);
+    selectedScreen = screen;
+    document.title = titles[screen] + ' · PetTravel';
+    hero.hidden = screen !== 'routes';
+    document.querySelectorAll('nav a').forEach(anchor => {
+        if (anchor.dataset.screen === screen) anchor.setAttribute('aria-current', 'page');
+        else anchor.removeAttribute('aria-current');
+    });
+    drawAccount(session);
+    page.setAttribute('aria-busy', 'true');
+    page.replaceChildren(node('p', { class: 'loading', role: 'status' }, '正在加载…'));
+    try {
+        const content = await screens[screen](session, view.signal);
+        if (!view.signal.aborted) page.replaceChildren(content);
+    } catch (error) {
+        if (!view.signal.aborted) {
+            page.replaceChildren(heading(titles[screen]),
+                empty('加载失败', error.message, button('重试', refresh, 'primary')));
+        }
+    } finally {
+        if (!view.signal.aborted) page.removeAttribute('aria-busy');
+    }
+}
+
+function routeCard(route, index, session, recommend = false) {
+    return node('article', { class: 'route-card' + (recommend ? ' compact' : '') },
+        !recommend && node('div', { class: 'route-photo ' + art[index % art.length], title: '路线示意图', 'aria-hidden': 'true' }),
+        node('div', { class: 'route-summary' }, node('h3', {}, route.title),
+            node('div', { class: 'route-actions' }, node('strong', { class: 'price' }, price(route.price)),
+                button('查看路线', () => showBooking(route, session)))));
+}
+
+async function showRoutes(session, signal) {
+    if (!session) return node('div', { class: 'page-section' }, heading('探索路线', null, null, 'h2'),
+        node('div', { class: 'guest-panel' },
+            node('div', { class: 'guest-photo woods', 'aria-hidden': 'true' }),
+            signInPrompt('登录后查看当前开放的路线和价格，并为你的宠物预约。')));
+    const routes = (await request('route/hot', { session, signal })).map((route, index) => ({ route, index }));
+    const search = input('search', { type: 'search', placeholder: '搜索路线名称', 'aria-label': '搜索路线名称' });
+    const cards = node('div', { class: 'route-grid' });
+    const result = node('div', {}, cards);
+    const searchControl = node('label', { class: 'search' }, node('span', { 'aria-hidden': 'true' }), search);
+    const loadMore = button('显示更多路线', () => { visible += 9; applySearch(); });
+    let visible = 9;
+    function applySearch() {
+        const keyword = search.value.trim().toLocaleLowerCase();
+        const matching = routes.filter(({ route }) => route.title.toLocaleLowerCase().includes(keyword));
+        cards.replaceChildren(...matching.slice(0, visible).map(({ route, index }) => routeCard(route, index, session)));
+        if (matching.length === 0) result.replaceChildren(empty(
+            keyword ? '没有匹配的路线' : '暂无开放路线',
+            keyword ? '换一个名称关键词试试。' : '有路线开放后会显示在这里。'));
+        else result.replaceChildren(cards);
+        loadMore.hidden = matching.length <= visible;
+    }
+    search.addEventListener('input', () => { visible = 9; applySearch(); });
+    applySearch();
+    return node('div', { class: 'page-section' }, heading('探索路线', null, searchControl, 'h2'), result,
+        node('div', { class: 'more' }, loadMore));
+}
+
+function petPicker(pets) {
+    return node('select', { name: 'petId', required: true },
+        option('', '请选择'), ...pets.map(pet => option(String(pet.id), pet.name)));
+}
+
+async function showBooking(route, session) {
+    const info = node('div', { class: 'booking-info' }, node('strong', { class: 'price' }, price(route.price)),
+        node('p', {}, '选好出游宠物后即可预约。名额以提交时的结果为准。'));
+    const loading = node('p', { role: 'status' }, '正在获取宠物档案…');
+    showDialog(route.title, info, loading);
+    try {
+        const pets = await request('pets', { session });
+        if (!loading.isConnected) return;
+        const eligible = pets.filter(pet => pet.vaccineStatus === 1);
+        if (eligible.length === 0) {
+            loading.replaceWith(empty('需要符合预约条件的宠物',
+                '请在宠物档案中添加宠物并如实填写疫苗状态。',
+                button('前往我的宠物', () => { dialog.close(); go('pets'); }, 'primary')));
+            return;
+        }
+        loading.replaceWith(form([field('出游宠物', petPicker(eligible))], '确认预约', async data => {
+            await request('route/book/' + encodeURIComponent(route.id ?? route.routeId),
+                { method: 'POST', body: { petId: data.petId }, session });
+            dialog.close();
+            go('orders');
+            notify('预约已提交，可在我的订单查看。');
+        }));
+    } catch (error) {
+        if (loading.isConnected) loading.replaceWith(node('p', { class: 'form-error', role: 'alert' }, error.message));
+    }
+}
+
+async function showPets(session, signal) {
+    if (!session) return node('div', { class: 'page-section' }, heading('我的宠物'),
+        signInPrompt('登录后创建和管理自己的宠物档案。'));
+    const pets = await request('pets', { session, signal });
+    const items = pets.map(pet => node('article', { class: 'data-row' },
+        node('div', { class: 'pet-avatar', 'aria-hidden': 'true' }, Array.from(pet.name)[0] || '宠'),
+        node('div', { class: 'row-main' }, node('h3', {}, pet.name),
+            node('p', {}, pet.breed + ' · ' + pet.age + ' 个月'),
+            pet.characterTags && node('p', { class: 'pet-tags' }, pet.characterTags)),
+        node('span', { class: 'state ' + (pet.vaccineStatus === 1 ? 'positive' : '') },
+            pet.vaccineStatus === 1 ? '疫苗已完成' : '疫苗未完成'),
+        node('div', { class: 'actions' }, button('编辑', () => showPetForm(session, pet)),
+            button('删除', () => confirmPetDelete(session, pet), 'plain danger'))));
+    const add = () => showPetForm(session);
+    return node('div', { class: 'page-section' }, heading('我的宠物', '预约前请如实填写宠物档案。',
+        button('添加宠物', add, 'primary')),
+        items.length ? node('div', { class: 'data-list' }, ...items)
+            : empty('还没有宠物档案', '添加宠物后即可为它预约路线。', button('添加第一只宠物', add, 'primary')));
+}
+
+function showPetForm(session, pet) {
+    const fields = [
+        node('div', { class: 'field-pair' },
+            field('昵称', input('name', { value: pet?.name, required: true, maxlength: 50 })),
+            field('品种', input('breed', { value: pet?.breed, required: true, maxlength: 50 }))),
+        node('div', { class: 'field-pair' },
+            field('年龄（月）', input('age', { type: 'number', min: 0, max: 600, step: 1, required: true, value: pet?.age })),
+            field('疫苗状态', node('select', { name: 'vaccineStatus' },
+                option('0', '未完成', pet?.vaccineStatus !== 1), option('1', '已完成', pet?.vaccineStatus === 1)))),
+        field('性格与备注（选填）', node('textarea', { name: 'characterTags', maxlength: 1000, rows: 3 },
+            pet?.characterTags ?? ''))
+    ];
+    showDialog(pet ? '编辑宠物档案' : '添加宠物', form(fields, '保存档案', async data => {
+        const body = {
+            name: data.name.trim(), breed: data.breed.trim(), age: Number(data.age),
+            vaccineStatus: Number(data.vaccineStatus), characterTags: data.characterTags.trim(),
+            avatarUrl: pet?.avatarUrl ?? null
+        };
+        if (!body.name || !body.breed) throw new Error('昵称和品种都不能为空。');
+        await request(pet ? 'pets/' + encodeURIComponent(pet.id) : 'pets',
+            { method: pet ? 'PUT' : 'POST', body, session });
+        dialog.close();
+        refresh();
+        notify('宠物档案已保存。');
+    }));
+}
+
+function confirmPetDelete(session, pet) {
+    showDialog('删除宠物档案', node('p', {}, '确认删除「' + pet.name + '」的档案？'),
+        form([], '确认删除', async () => {
+            await request('pets/' + encodeURIComponent(pet.id), { method: 'DELETE', session });
+            dialog.close();
+            refresh();
+            notify('宠物档案已删除。');
+        }));
+}
+
+async function showOrders(session, signal) {
+    if (!session) return node('div', { class: 'page-section' }, heading('我的订单'),
+        signInPrompt('登录后查看与管理自己的预约订单。'));
+    const [firstPage, pets, routes] = await Promise.all([
+        request('order/mine', { session, signal }),
+        request('pets', { session, signal }),
+        request('route/hot', { session, signal })
+    ]);
+    const petNames = new Map(pets.map(pet => [String(pet.id), pet.name]));
+    const routeNames = new Map(routes.map(route => [String(route.id), route.title]));
+    const list = node('div', { class: 'data-list' });
+    const message = node('p', { class: 'form-error', role: 'alert', hidden: true });
+    let cursor;
+    const loadMore = button('加载更早订单', async () => {
+        loadMore.disabled = true;
+        message.hidden = true;
+        try {
+            addOrders(await request('order/mine?before=' + encodeURIComponent(cursor), { session, signal }));
+        } catch (error) {
+            if (error.name !== 'AbortError') {
+                message.textContent = error.message;
+                message.hidden = false;
+            }
+        } finally {
+            loadMore.disabled = false;
+        }
+    });
+    function addOrders(result) {
+        cursor = result.nextBefore;
+        loadMore.hidden = !cursor;
+        for (const order of result.orders) {
+            const pending = order.orderStatus === 0;
+            const date = order.createTime?.replace('T', ' ').slice(0, 16);
+            list.append(node('article', { class: 'data-row' },
+                node('div', { class: 'row-main' }, node('h3', {}, routeNames.get(order.routeId) || '路线 #' + order.routeId),
+                    node('p', {}, '订单 #' + order.id),
+                    node('p', {}, [petNames.get(order.petId) || '宠物 #' + order.petId, date].filter(Boolean).join(' · '))),
+                node('span', { class: 'state ' + (pending ? 'pending' : order.orderStatus === 2 ? '' : 'positive') },
+                    orderLabels[order.orderStatus] || '未知状态'),
+                pending && node('div', { class: 'actions' },
+                    button('取消预约', () => confirmOrder(session, order, false), 'plain'),
+                    button('确认支付（演示）', () => confirmOrder(session, order, true)))));
+        }
+    }
+    addOrders(firstPage);
+    return node('div', { class: 'page-section' }, heading('我的订单', '查看预约状态，管理待支付的订单。'),
+        firstPage.orders.length ? list : empty('还没有预约', '找到喜欢的路线后，可以在这里查看预约。', link('探索路线', '#routes', 'primary')),
+        message, node('div', { class: 'more' }, loadMore));
+}
+
+function confirmOrder(session, order, pay) {
+    const title = pay ? '确认演示支付' : '取消预约';
+    showDialog(title, node('p', {}, pay ? '此操作会更新订单状态，不会产生真实扣款。' : '确认后将取消这笔预约。'),
+        form([], title, async () => {
+            const changed = await request('order/' + encodeURIComponent(order.id) + (pay ? '/pay' : '/cancel'),
+                { method: 'POST', session });
+            dialog.close();
+            refresh();
+            notify(changed === false ? '订单状态已变化，请查看最新状态。' : pay ? '支付状态已更新。' : '预约已取消。');
+        }));
+}
+
+async function showAssistant(session, signal) {
+    const title = heading('AI 出行助手', '按预算找路线，或向宠物出行知识库提问。');
+    if (!session) return node('div', { class: 'page-section' }, title,
+        signInPrompt('登录后使用路线推荐和知识问答。'));
+    const pets = await request('pets', { session, signal });
+    const recommendation = node('div', { class: 'ai-result', 'aria-live': 'polite' });
+    const answer = node('div', { class: 'ai-result', 'aria-live': 'polite' });
+    const recommendForm = pets.length ? form([
+        node('div', { class: 'field-pair' }, field('出游宠物', petPicker(pets)),
+            field('预算（元）', input('budget', { type: 'number', min: 0, max: 1000000, step: '0.01', required: true, placeholder: '请输入预算' }))),
+        field('出行需求', node('textarea', { name: 'requirements', rows: 4, maxlength: 1000,
+            required: true, placeholder: '例如：周末想找一条轻松的散步路线。' })),
+        node('label', { class: 'check' }, input('tools', { type: 'checkbox' }), '允许模型查询宠物和路线信息')
+    ], '获取路线推荐', async data => {
+        recommendation.replaceChildren();
+        const result = await request('ai/routes/recommend' + (data.tools ? '/tools' : ''), {
+            method: 'POST', body: { petId: data.petId, budget: data.budget, requirements: data.requirements.trim() },
+            session, signal
+        });
+        const reason = fallbackReasons[result.fallbackReason] || '模型暂不可用';
+        if (result.mode === 'RULE_FALLBACK') {
+            recommendation.append(node('p', { class: 'info' }, reason + '，以下为规则推荐结果。'));
+        }
+        if (result.routes.length === 0) recommendation.append(node('p', { class: 'info' }, '当前条件下没有符合要求的路线。'));
+        recommendation.append(...result.routes.map((route, index) => routeCard(route, index, session, true)));
+    }) : empty('先添加宠物档案', '路线推荐需要从你的宠物档案中选择一只。', link('添加宠物', '#pets', 'primary'));
+    const questionForm = form([
+        field('你的问题', node('textarea', { name: 'question', rows: 4, maxlength: 500,
+            required: true, placeholder: '例如：第一次带狗出门要准备什么？' }))
+    ], '向知识库提问', async data => {
+        answer.replaceChildren();
+        const result = await request('ai/knowledge/ask', {
+            method: 'POST', body: { question: data.question.trim() }, session, signal
+        });
+        const message = result.answer || (result.mode === 'INSUFFICIENT_KNOWLEDGE'
+            ? '知识库里暂时没有足够的信息。'
+            : '知识问答暂不可用，请稍后重试。');
+        answer.append(node('p', { class: result.mode === 'ANSWERED' ? 'answer' : 'info' }, message));
+        if (result.mode === 'ANSWERED' && result.sources.length) {
+            const sources = result.sources.map(citation => {
+                const text = citation.title + ' · ' + citation.documentId;
+                const destination = safeSourceUrl(citation.sourceUrl);
+                return node('li', {}, destination
+                    ? node('a', { href: destination, target: '_blank', rel: 'noopener noreferrer' }, text)
+                    : text);
+            });
+            answer.append(node('h3', {}, '引用来源'), node('ul', { class: 'sources' }, ...sources));
+        }
+    });
+    return node('div', { class: 'page-section' }, title, node('div', { class: 'ai-grid' },
+        node('section', { class: 'panel' }, node('h2', {}, '路线推荐'), recommendForm, recommendation),
+        node('section', { class: 'panel' }, node('h2', {}, '知识问答'), questionForm, answer)));
+}
+
+function safeSourceUrl(source) {
+    try {
+        const url = new URL(source);
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+    } catch {
+        return null;
+    }
+}
+
+window.addEventListener('hashchange', refresh);
+window.addEventListener('sessionexpired', () => {
+    if (dialog.open) dialog.close();
+    refresh();
+    notify('会话已失效，请重新登录。');
+});
+refresh();

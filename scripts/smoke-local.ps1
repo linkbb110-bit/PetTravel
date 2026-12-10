@@ -53,6 +53,8 @@ $docs = Invoke-WebRequest -UseBasicParsing -Uri "$base/doc.html" -TimeoutSec 15 
 if ($marker -cnotmatch '^pettravel-local-[0-9a-f]{32}$' -or [string]$docs.Headers['Server'] -cne $marker) {
     throw 'This port is not serving the demo instance started from this worktree.'
 }
+$web = Invoke-WebRequest -UseBasicParsing -Uri "$base/travel/index.html" -TimeoutSec 15
+if ($web.Content -notmatch 'PetTravel' -or [int]$web.StatusCode -ne 200) { throw 'The PetTravel web entry is unavailable.' }
 $api = Invoke-RestMethod -Uri "$base/v3/api-docs" -TimeoutSec 15
 if (-not $api.paths.PSObject.Properties['/api/ai/knowledge/ask']) { throw 'This is not the delivery baseline API.' }
 Write-Host 'PASS OpenAPI and interactive documentation'
@@ -111,6 +113,13 @@ $null = Invoke-Api POST "/api/order/$paidId/pay" -Token $userJwt
 $null = Invoke-Api POST "/api/order/$paidId/complete" -Token $adminJwt
 $status = Invoke-DemoSql "SELECT order_status FROM appointment_order WHERE id=$paidId"
 if ([string]$status -ne '3') { throw 'Paid order did not reach COMPLETED.' }
+$mine = Invoke-Api GET /api/order/mine -Token $userJwt
+$adminOrders = Invoke-Api GET /api/order/mine -Token $adminJwt
+Invoke-Api GET /api/order/mine -ExpectedStatus 401
+if (-not ($mine.orders | Where-Object { $_.id -eq [string]$paidId -and $_.orderStatus -eq 3 }) -or
+    ($adminOrders.orders | Where-Object { $_.id -eq [string]$paidId })) {
+    throw 'The completed order is missing or visible outside its owner account.'
+}
 Assert-Stock $routeId 2
 Write-Host 'PASS pet, route, booking, WebSocket, duplicate guard, cancel, pay, complete, MySQL/Redis stock'
 

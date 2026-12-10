@@ -29,6 +29,18 @@ public class AppointmentOrderServiceImpl
         implements AppointmentOrderService {
 
     @Override
+    public List<AppointmentOrder> listOwnedOrders(long userId, Long before) {
+        return list(new LambdaQueryWrapper<AppointmentOrder>()
+                .select(AppointmentOrder::getId, AppointmentOrder::getPetId, AppointmentOrder::getRouteId,
+                        AppointmentOrder::getOrderStatus, AppointmentOrder::getCreateTime)
+                .eq(AppointmentOrder::getUserId, userId)
+                .eq(AppointmentOrder::getIsDeleted, 0)
+                .lt(before != null, AppointmentOrder::getId, before)
+                .orderByDesc(AppointmentOrder::getId)
+                .last("LIMIT " + (OWNED_ORDERS_PAGE_SIZE + 1)));
+    }
+
+    @Override
     public boolean pay(long orderId, long userId) {
         if (getBaseMapper().markPaid(orderId, userId) != 1) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);

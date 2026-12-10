@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="description" content="发现携宠路线、管理宠物档案、查看预约订单。">
+    <title>PetTravel · 携宠出行</title>
+    <link rel="icon" href="./favicon.png">
+    <link rel="stylesheet" href="./styles.css">
+    <script type="module" src="./app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#content">跳到主要内容</a>
+<header class="site-header">
+    <div class="shell header-inner">
+        <a class="brand" href="#routes" aria-label="PetTravel 首页"><span class="brand-mark" aria-hidden="true"></span>PetTravel</a>
+        <nav aria-label="主要导航">
+            <a href="#routes" data-screen="routes">探索路线</a>
+            <a href="#pets" data-screen="pets">我的宠物</a>
+            <a href="#orders" data-screen="orders">我的订单</a>
+            <a href="#assistant" data-screen="assistant">AI 出行助手</a>
+        </nav>
+        <div id="account" class="account"></div>
+    </div>
+</header>
+<main id="content" class="shell" tabindex="-1">
+    <section id="hero" class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+            <h1 id="hero-title">和毛孩子，<br>一起去远方。</h1>
+            <p>发现携宠友好的路线，计划下一次一起出发。</p>
+            <div class="actions">
+                <button id="explore-button" type="button" class="button primary">探索路线</button>
+                <a class="button secondary" href="#assistant">AI 帮我选</a>
+            </div>
+        </div>
+    </section>
+    <section id="page" aria-label="当前页面"></section>
+    <noscript><p>请启用 JavaScript 后使用 PetTravel。</p></noscript>
+</main>
+<footer class="site-footer">
+    <div class="shell"><span>PetTravel · 携宠出行</span><a href="/doc.html">接口文档</a></div>
+</footer>
+<p id="notice" class="toast" role="status" aria-live="polite" hidden></p>
+<dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-heading">
+        <h2 id="dialog-title"></h2>
+        <button id="close-dialog" type="button" class="icon-button" aria-label="关闭">×</button>
+    </div>
+    <div id="dialog-body"></div>
+</dialog>
+</body>
+</html>

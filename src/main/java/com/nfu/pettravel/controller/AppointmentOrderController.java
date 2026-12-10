@@ -3,6 +3,8 @@ package com.nfu.pettravel.controller;
 import com.nfu.pettravel.common.ApiResponse;
 import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.common.annotation.AdminOnly;
+import com.nfu.pettravel.entity.AppointmentOrder;
+import com.nfu.pettravel.enums.OrderStatus;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.service.AppointmentOrderService;
 import com.nfu.pettravel.service.OrderCancellationService;
@@ -14,9 +16,14 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
+import java.util.List;
+
+import static com.nfu.pettravel.service.AppointmentOrderService.OWNED_ORDERS_PAGE_SIZE;
 
 @RestController
 @RequestMapping("/api/order")
@@ -30,6 +37,15 @@ public class AppointmentOrderController {
             OrderCancellationService cancellationService) {
         this.orderService = orderService;
         this.cancellationService = cancellationService;
+    }
+
+    @GetMapping("/mine")
+    public ApiResponse<OrderPage> mine(@RequestParam(required = false) @Positive Long before) {
+        List<AppointmentOrder> orders = orderService.listOwnedOrders(currentUserId(), before);
+        List<OwnedOrder> visible = orders.stream().limit(OWNED_ORDERS_PAGE_SIZE).map(OwnedOrder::from).toList();
+        String nextBefore = orders.size() > OWNED_ORDERS_PAGE_SIZE
+                ? visible.get(OWNED_ORDERS_PAGE_SIZE - 1).id() : null;
+        return ApiResponse.success(new OrderPage(visible, nextBefore));
     }
 
     @PostMapping("/{orderId}/pay")
@@ -62,5 +78,14 @@ public class AppointmentOrderController {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         return userId;
+    }
+
+    public record OrderPage(List<OwnedOrder> orders, String nextBefore) {}
+
+    public record OwnedOrder(String id, String petId, String routeId, OrderStatus orderStatus, LocalDateTime createTime) {
+        private static OwnedOrder from(AppointmentOrder order) {
+            return new OwnedOrder(order.getId().toString(), order.getPetId().toString(),
+                    order.getRouteId().toString(), order.getOrderStatus(), order.getCreateTime());
+        }
     }
 }

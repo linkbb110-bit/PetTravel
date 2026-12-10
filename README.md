@@ -47,7 +47,7 @@ Java 17 · Spring Boot 3.5.16 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Red
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
 ```
 
-应用启动后打开 [接口调试页](http://127.0.0.1:18080/doc.html)。在第二个 PowerShell 窗口用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-local.ps1` 创建并检验演示数据。完整步骤见 [本地开发指南](docs/development.md)。
+应用启动后打开 [PetTravel 网页](http://127.0.0.1:18080/travel/index.html) 或 [接口调试页](http://127.0.0.1:18080/doc.html)。在第二个 PowerShell 窗口用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-local.ps1` 创建并检验演示数据。完整步骤见 [本地开发指南](docs/development.md)。
 
 ## 手动连接自备依赖
 
