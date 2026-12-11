@@ -9,6 +9,12 @@
             <result property="userId" column="user_id" />
             <result property="petId" column="pet_id" />
             <result property="routeId" column="route_id" />
+            <result property="sessionId" column="session_id" />
+            <result property="orderAmount" column="order_amount" />
+            <result property="currency" column="currency" />
+            <result property="sessionStartsAt" column="session_starts_at" />
+            <result property="sessionEndsAt" column="session_ends_at" />
+            <result property="routeTitleSnapshot" column="route_title_snapshot" />
             <result property="orderStatus" column="order_status"
                     typeHandler="com.baomidou.mybatisplus.core.handlers.MybatisEnumTypeHandler" />
             <result property="payTime" column="pay_time" />
@@ -18,7 +24,8 @@
     </resultMap>
 
     <sql id="Base_Column_List">
-        id,user_id,pet_id,route_id,order_status,pay_time,
+        id,user_id,pet_id,route_id,session_id,order_amount,currency,session_starts_at,session_ends_at,
+        route_title_snapshot,order_status,pay_time,
         create_time,update_time,is_deleted
     </sql>
 

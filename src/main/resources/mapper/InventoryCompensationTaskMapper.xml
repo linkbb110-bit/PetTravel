@@ -7,6 +7,7 @@
         <id property="id" column="id" />
         <result property="orderId" column="order_id" />
         <result property="routeId" column="route_id" />
+        <result property="sessionId" column="session_id" />
         <result property="taskType" column="task_type"
                 typeHandler="com.baomidou.mybatisplus.core.handlers.MybatisEnumTypeHandler" />
         <result property="taskStatus" column="task_status"
@@ -29,7 +30,7 @@
     </update>
 
     <select id="findDueTasks" resultMap="TaskResultMap">
-        SELECT id, order_id, route_id, task_type, task_status, retry_count,
+        SELECT id, order_id, route_id, session_id, task_type, task_status, retry_count,
                next_retry_time, last_error, create_time, update_time
         FROM inventory_compensation_task
         WHERE task_status = 'PENDING'

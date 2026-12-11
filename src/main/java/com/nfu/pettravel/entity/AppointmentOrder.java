@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.nfu.pettravel.enums.OrderStatus;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import lombok.Data;
 
@@ -34,6 +35,19 @@ public class AppointmentOrder {
      * 预约的营地路线ID
      */
     private Long routeId;
+
+    /** 新预约的库存归属；空值表示历史路线级订单。 */
+    private Long sessionId;
+    /** 服务端确认的成交金额，历史无凭据时保持为空。 */
+    private BigDecimal orderAmount;
+    /** 成交币种，如 CNY。 */
+    private String currency;
+    /** 预约时的 UTC 出发时间快照。 */
+    private LocalDateTime sessionStartsAt;
+    /** 预约时的 UTC 结束时间快照。 */
+    private LocalDateTime sessionEndsAt;
+    /** 预约时的路线名称，后续改名不影响历史订单。 */
+    private String routeTitleSnapshot;
 
     /**
      * 订单状态: 0-待支付, 1-已支付(预订成功), 2-已取消(超时或主动), 3-已核销/完成
