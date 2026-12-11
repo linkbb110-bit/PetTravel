@@ -21,6 +21,7 @@ public enum ErrorCode {
     DUPLICATE_BOOKING(40901, "该路线已有未结束的预约", HttpStatus.CONFLICT),
     ORDER_STATUS_INVALID(40902, "当前订单状态不允许该操作", HttpStatus.CONFLICT),
     ROUTE_UNAVAILABLE(40903, "路线当前不可预约", HttpStatus.CONFLICT),
+    SESSION_REQUIRED(40904, "请选择可预约的出行场次", HttpStatus.CONFLICT),
     AUTHENTICATION_UNAVAILABLE(50300, "权限验证暂不可用", HttpStatus.SERVICE_UNAVAILABLE),
     AI_UNAVAILABLE(50301, "智能推荐暂不可用，请稍后重试", HttpStatus.SERVICE_UNAVAILABLE),
     INTERNAL_ERROR(50000, "服务器内部错误", HttpStatus.INTERNAL_SERVER_ERROR),

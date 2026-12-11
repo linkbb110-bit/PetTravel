@@ -2,9 +2,11 @@ package com.nfu.pettravel.service.impl;
 
 import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.entity.AppointmentOrder;
+import com.nfu.pettravel.entity.RouteSession;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.mapper.AppointmentOrderMapper;
 import com.nfu.pettravel.mapper.CampRouteMapper;
+import com.nfu.pettravel.mapper.RouteSessionMapper;
 import com.nfu.pettravel.service.CancelledOrder;
 import com.nfu.pettravel.service.InventoryTaskService;
 import org.springframework.stereotype.Service;
@@ -17,14 +19,17 @@ import java.util.Objects;
 public class OrderCancellationTransactionService {
     private final AppointmentOrderMapper orderMapper;
     private final CampRouteMapper routeMapper;
+    private final RouteSessionMapper sessionMapper;
     private final InventoryTaskService inventoryTaskService;
 
     public OrderCancellationTransactionService(
             AppointmentOrderMapper orderMapper,
             CampRouteMapper routeMapper,
+            RouteSessionMapper sessionMapper,
             InventoryTaskService inventoryTaskService) {
         this.orderMapper = orderMapper;
         this.routeMapper = routeMapper;
+        this.sessionMapper = sessionMapper;
         this.inventoryTaskService = inventoryTaskService;
     }
 
@@ -50,16 +55,32 @@ public class OrderCancellationTransactionService {
         if (order == null || Integer.valueOf(1).equals(order.getIsDeleted())) {
             throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
         }
+        Long sessionId = order.getSessionId();
+        if (sessionId != null) {
+            // 与场次预约和预扣恢复采用同一顺序，先锁场次再更新订单。
+            RouteSession session = sessionMapper.lockForInventory(sessionId);
+            if (session == null || !Objects.equals(session.getRouteId(), order.getRouteId())) {
+                throw new BusinessException(ErrorCode.INVENTORY_OPERATION_FAILED);
+            }
+        }
         int changed = expiredCutoff == null
                 ? orderMapper.cancelWaitPay(orderId, expectedUserId)
                 : orderMapper.closeExpiredWaitPay(orderId, expiredCutoff);
         if (changed != 1) {
-            return CancelledOrder.alreadyHandled(orderId, order.getRouteId());
+            return CancelledOrder.alreadyHandled(orderId, order.getRouteId(), sessionId);
         }
-        if (routeMapper.increaseStock(order.getRouteId(), 1) != 1) {
-            throw new BusinessException(ErrorCode.INVENTORY_OPERATION_FAILED);
+
+        if (sessionId == null) {
+            if (routeMapper.increaseStock(order.getRouteId(), 1) != 1) {
+                throw new BusinessException(ErrorCode.INVENTORY_OPERATION_FAILED);
+            }
+            inventoryTaskService.createOrderReleaseTask(orderId, order.getRouteId());
+        } else {
+            if (sessionMapper.restoreStock(sessionId, order.getRouteId()) != 1) {
+                throw new BusinessException(ErrorCode.INVENTORY_OPERATION_FAILED);
+            }
+            inventoryTaskService.createSessionOrderReleaseTask(orderId, order.getRouteId(), sessionId);
         }
-        inventoryTaskService.createOrderReleaseTask(orderId, order.getRouteId());
-        return CancelledOrder.cancelled(orderId, order.getRouteId());
+        return CancelledOrder.cancelled(orderId, order.getRouteId(), sessionId);
     }
 }

@@ -32,4 +32,21 @@ public interface InventoryCompensationTaskMapper extends BaseMapper<InventoryCom
     List<Long> findNeedsReconcileRouteIds(@Param("limit") int limit);
 
     int markNeedsReconcileSucceeded(@Param("routeId") long routeId);
+
+    /** 统计仍需保留 Redis 路线库存的历史任务。 */
+    long countUnfinishedLegacyTasks(@Param("routeId") long routeId);
+
+    /** 标记同一场次的指定任务成功。 */
+    int markSessionTaskSucceeded(@Param("orderId") long orderId, @Param("sessionId") long sessionId,
+                                 @Param("taskType") String taskType);
+
+    /** 重置该场次的对账任务。 */
+    int resetSessionReconciliation(@Param("sessionId") long sessionId,
+                                   @Param("nextRetryTime") LocalDateTime nextRetryTime);
+
+    /** 查询已用尽普通重试次数的场次。 */
+    List<Long> findNeedsReconcileSessionIds(@Param("limit") int limit);
+
+    /** 在绝对库存同步后结束同一场次的升级任务。 */
+    int markSessionNeedsReconcileSucceeded(@Param("sessionId") long sessionId);
 }

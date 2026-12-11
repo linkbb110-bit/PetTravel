@@ -34,8 +34,15 @@
         FROM appointment_order
         WHERE user_id = #{userId}
           AND route_id = #{routeId}
+          AND session_id IS NULL
           AND order_status IN (0, 1)
           AND is_deleted = 0
+    </select>
+
+    <select id="countLegacyOpenOrders" resultType="long">
+        SELECT COUNT(*) FROM appointment_order
+        WHERE route_id = #{routeId} AND session_id IS NULL
+          AND order_status IN (0, 1) AND is_deleted = 0
     </select>
 
     <update id="cancelWaitPay">

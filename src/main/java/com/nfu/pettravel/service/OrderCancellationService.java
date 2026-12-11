@@ -16,16 +16,19 @@ public class OrderCancellationService {
     private final OrderCancellationTransactionService transactionService;
     private final InventoryGateway inventoryGateway;
     private final InventoryTaskService inventoryTaskService;
+    private final SessionInventoryReconciliationService sessionReconciliation;
     private final RouteCacheService routeCacheService;
 
     public OrderCancellationService(
             OrderCancellationTransactionService transactionService,
             InventoryGateway inventoryGateway,
             InventoryTaskService inventoryTaskService,
+            SessionInventoryReconciliationService sessionReconciliation,
             RouteCacheService routeCacheService) {
         this.transactionService = transactionService;
         this.inventoryGateway = inventoryGateway;
         this.inventoryTaskService = inventoryTaskService;
+        this.sessionReconciliation = sessionReconciliation;
         this.routeCacheService = routeCacheService;
     }
 
@@ -76,8 +79,12 @@ public class OrderCancellationService {
     private void release(CancelledOrder result) {
         routeCacheService.evict();
         try {
-            inventoryGateway.releaseOrder(result.routeId(), result.orderId(), 1);
-            inventoryTaskService.markOrderReleased(result.orderId());
+            if (result.sessionId() == null) {
+                inventoryGateway.releaseOrder(result.routeId(), result.orderId(), 1);
+                inventoryTaskService.markOrderReleased(result.orderId());
+            } else if (sessionReconciliation.reconcile(result.sessionId())) {
+                inventoryTaskService.markSessionOrderReleased(result.orderId(), result.sessionId());
+            }
         } catch (RuntimeException releaseFailure) {
             // MySQL task was committed together with cancellation; scheduled recovery will retry Redis.
             log.warn("Redis order release deferred: orderId={}, cause={}",

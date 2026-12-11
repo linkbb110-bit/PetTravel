@@ -3,6 +3,7 @@ package com.nfu.pettravel.service;
 import com.nfu.pettravel.cache.RouteCacheService;
 import com.nfu.pettravel.dto.RouteUpsertRequest;
 import com.nfu.pettravel.entity.CampRoute;
+import com.nfu.pettravel.mapper.AppointmentOrderMapper;
 import com.nfu.pettravel.mapper.CampRouteMapper;
 import com.nfu.pettravel.service.impl.CampRouteServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -44,8 +45,10 @@ class CampRouteServiceImplTest {
         }).when(routeMapper).insert(any(CampRoute.class));
         when(reconciliation.reconcileAndMarkRequested(8L))
                 .thenThrow(new IllegalStateException("redis down"));
-        CampRouteServiceImpl service =
-                new CampRouteServiceImpl(routeMapper, cache, booking, reconciliation, tasks);
+        SessionBookingMode bookingMode = mock(SessionBookingMode.class);
+        when(bookingMode.allowsLegacyBooking()).thenReturn(true);
+        CampRouteServiceImpl service = new CampRouteServiceImpl(routeMapper, cache, booking, reconciliation, tasks,
+                bookingMode, mock(AppointmentOrderMapper.class));
         RouteUpsertRequest request = new RouteUpsertRequest(
                 "route", BigDecimal.TEN, 10, 1);
         TransactionSynchronizationManager.initSynchronization();

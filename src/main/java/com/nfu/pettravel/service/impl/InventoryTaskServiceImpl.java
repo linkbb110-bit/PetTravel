@@ -23,7 +23,7 @@ public class InventoryTaskServiceImpl implements InventoryTaskService {
 
     @Override
     public void createReservationConfirmTask(long orderId, long routeId) {
-        insertTask(orderId, routeId, InventoryTaskType.RESERVATION_CONFIRM, null);
+        insertTask(orderId, routeId, null, InventoryTaskType.RESERVATION_CONFIRM, null);
     }
 
     @Override
@@ -34,12 +34,12 @@ public class InventoryTaskServiceImpl implements InventoryTaskService {
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordBookingRollback(long orderId, long routeId, String reason) {
-        insertTask(orderId, routeId, InventoryTaskType.BOOKING_ROLLBACK, reason);
+        insertTask(orderId, routeId, null, InventoryTaskType.BOOKING_ROLLBACK, reason);
     }
 
     @Override
     public void createOrderReleaseTask(long orderId, long routeId) {
-        insertTask(orderId, routeId, InventoryTaskType.ORDER_RELEASE, null);
+        insertTask(orderId, routeId, null, InventoryTaskType.ORDER_RELEASE, null);
     }
 
     @Override
@@ -64,24 +64,56 @@ public class InventoryTaskServiceImpl implements InventoryTaskService {
             return;
         }
         try {
-            insertTask(routeId, routeId, InventoryTaskType.ROUTE_RECONCILE, null);
+            insertTask(routeId, routeId, null, InventoryTaskType.ROUTE_RECONCILE, null);
         } catch (DuplicateKeyException concurrentInsert) {
             taskMapper.resetRouteReconciliation(routeId, now);
         }
     }
 
-    private void insertTask(long orderId, long routeId, InventoryTaskType taskType, String reason) {
+    @Override
+    public void createSessionReservationConfirmTask(long orderId, long routeId, long sessionId) {
+        insertTask(orderId, routeId, sessionId, InventoryTaskType.RESERVATION_CONFIRM, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordSessionBookingRollback(long orderId, long routeId, long sessionId, String reason) {
+        insertTask(orderId, routeId, sessionId, InventoryTaskType.BOOKING_ROLLBACK, reason);
+    }
+
+    @Override
+    public void createSessionOrderReleaseTask(long orderId, long routeId, long sessionId) {
+        insertTask(orderId, routeId, sessionId, InventoryTaskType.ORDER_RELEASE, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markSessionOrderReleased(long orderId, long sessionId) {
+        taskMapper.markSessionTaskSucceeded(orderId, sessionId, InventoryTaskType.ORDER_RELEASE.getValue());
+    }
+
+    @Override
+    public void requestSessionReconciliation(long routeId, long sessionId) {
+        LocalDateTime now = LocalDateTime.now();
+        if (taskMapper.resetSessionReconciliation(sessionId, now) == 0
+                && !insertTask(sessionId, routeId, sessionId, InventoryTaskType.SESSION_RECONCILE, null)) {
+            taskMapper.resetSessionReconciliation(sessionId, now);
+        }
+    }
+
+    private boolean insertTask(long orderId, long routeId, Long sessionId, InventoryTaskType taskType, String reason) {
         InventoryCompensationTask existing = taskMapper.selectOne(
                 new LambdaQueryWrapper<InventoryCompensationTask>()
                         .eq(InventoryCompensationTask::getOrderId, orderId)
                         .eq(InventoryCompensationTask::getTaskType, taskType));
         if (existing != null) {
-            return;
+            return false;
         }
         LocalDateTime now = LocalDateTime.now();
         InventoryCompensationTask task = new InventoryCompensationTask();
         task.setOrderId(orderId);
         task.setRouteId(routeId);
+        task.setSessionId(sessionId);
         task.setTaskType(taskType);
         task.setTaskStatus(InventoryTaskStatus.PENDING);
         task.setRetryCount(0);
@@ -90,9 +122,10 @@ public class InventoryTaskServiceImpl implements InventoryTaskService {
         task.setCreateTime(now);
         task.setUpdateTime(now);
         try {
-            taskMapper.insert(task);
+            return taskMapper.insert(task) == 1;
         } catch (DuplicateKeyException ignored) {
             // The unique (order_id, task_type) key makes concurrent inserts idempotent.
+            return false;
         }
     }
 }

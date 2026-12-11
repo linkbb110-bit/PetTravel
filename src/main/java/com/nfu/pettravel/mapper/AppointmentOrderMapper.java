@@ -16,6 +16,14 @@ import java.util.List;
 public interface AppointmentOrderMapper extends BaseMapper<AppointmentOrder> {
     long countActiveBooking(@Param("userId") long userId, @Param("routeId") long routeId);
 
+    /**
+     * 查询仍按路线库存走生命周期的待付和已付订单。
+     *
+     * @param routeId 路线编号
+     * @return 需要保留旧库存恢复能力的订单数
+     */
+    long countLegacyOpenOrders(@Param("routeId") long routeId);
+
     int cancelWaitPay(@Param("orderId") long orderId, @Param("userId") Long userId);
 
     /**
