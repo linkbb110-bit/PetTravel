@@ -3,6 +3,7 @@ package com.nfu.pettravel.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.entity.RouteSession;
+import com.nfu.pettravel.enums.OrderStatus;
 import com.nfu.pettravel.enums.RouteSessionStatus;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.mapper.RouteSessionMapper;
@@ -50,6 +51,24 @@ public class RouteSessionAvailability {
      * @return 当前 MySQL 可预约场次快照
      */
     public List<RouteSession> findAvailable(Long routeId, LocalDate date, BigDecimal maximumPrice, int limit) {
+        return queryAvailable(routeId, date, maximumPrice, null, limit);
+    }
+
+    /**
+     * 为已验证归属及疫苗资质的宠物查询可预约场次。结果用于推荐，提交预约时仍须锁内重验。
+     *
+     * @param petId 已通过权限校验的宠物编号
+     * @param date 期望出发日期，可空
+     * @param maximumPrice 用户预算上限
+     * @param limit 最大候选数
+     * @return 过滤冲突预约后的候选场次
+     */
+    public List<RouteSession> findAvailableForPet(long petId, LocalDate date, BigDecimal maximumPrice, int limit) {
+        return queryAvailable(null, date, maximumPrice, petId, limit);
+    }
+
+    private List<RouteSession> queryAvailable(
+            Long routeId, LocalDate date, BigDecimal maximumPrice, Long petId, int limit) {
         if (date != null && (date.getYear() < 1000 || date.getYear() >= 9999)) {
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT, "出发日期超出支持范围");
         }
@@ -70,6 +89,18 @@ public class RouteSessionAvailability {
                 .ge(date != null, RouteSession::getStartsAt, dayStart)
                 .lt(date != null, RouteSession::getStartsAt, nextDay)
                 .le(maximumPrice != null, RouteSession::getPrice, maximumPrice)
+                // 先按与预约一致的半开时段过滤，再截取候选。历史路线订单没有场次时段。
+                .apply(petId != null, """
+                        NOT EXISTS (
+                            SELECT 1 FROM appointment_order booked
+                            WHERE booked.pet_id = {0} AND booked.is_deleted = 0
+                              AND booked.order_status IN ({1}, {2}, {3})
+                              AND booked.session_id IS NOT NULL
+                              AND booked.session_starts_at < route_session.ends_at
+                              AND booked.session_ends_at > route_session.starts_at
+                        )
+                        """, petId, OrderStatus.WAIT_PAY.getCode(), OrderStatus.PAID.getCode(),
+                        OrderStatus.COMPLETED.getCode())
                 .orderByAsc(RouteSession::getStartsAt, RouteSession::getId)
                 .last("LIMIT " + Math.max(1, Math.min(limit, MAX_RESULTS))));
     }

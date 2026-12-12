@@ -18,6 +18,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
@@ -29,6 +36,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
@@ -63,6 +71,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -78,6 +92,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
                 "spring.flyway.baseline-version=0",
                 "spring.flyway.locations=classpath:db/migration,classpath:db/session-cutover",
                 "pettravel.sessions.booking-mode=SESSION",
+                "pettravel.ai.enabled=true",
+                "pettravel.ai.provider=openai-compatible",
                 "pettravel.order.timeout-scan-initial-delay=3600000",
                 "pettravel.inventory.recovery-initial-delay=3600000",
                 "pettravel.inventory.reconcile-cron=-"
@@ -92,6 +108,8 @@ class SessionBookingMysqlRedisIntegrationTest {
     private static final String ADMIN_SESSION = "/api/admin/sessions/{sessionId}";
     private static final String USER_SESSIONS = "/api/route/{routeId}/sessions";
     private static final String BOOK_SESSION = "/api/sessions/{sessionId}/book";
+    private static final String RECOMMEND = "/api/ai/routes/recommend";
+    private static final String RECOMMEND_TOOLS = RECOMMEND + "/tools";
     private static final int LEGACY_CAPACITY = 11;
     private static final BigDecimal SESSION_PRICE = new BigDecimal("38.50");
     private static final String ROUTE_TITLE = "Forest walk";
@@ -138,6 +156,7 @@ class SessionBookingMysqlRedisIntegrationTest {
     @Autowired private ObjectMapper json;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private SessionBookingTransactionService bookingTransactions;
+    @MockitoBean private ChatModel chatModel;
 
     private long routeId;
     private long firstSessionId;
@@ -184,6 +203,265 @@ class SessionBookingMysqlRedisIntegrationTest {
                 .andExpect(jsonPath("$.data.sessions[0].sessionId").value(Long.toString(secondSessionId)))
                 .andExpect(jsonPath("$.data.sessions[0].startsAt").value("2035-03-02T16:00:00Z"))
                 .andExpect(jsonPath("$.data.sessions[0].availableStock").value(3));
+    }
+
+    @Test
+    void recommendsSessionRatherThanLegacyRouteInventoryOnShanghaiDepartureDate() throws Exception {
+        LocalDateTime previousDay = LocalDateTime.parse("2035-03-02T15:59:59");
+        LocalDateTime localMidnight = LocalDateTime.parse("2035-03-02T16:00:00");
+        addSession(firstSessionId, routeId, previousDay, previousDay.plusHours(1), 2);
+        addSession(secondSessionId, routeId, localMidnight, localMidnight.plusHours(1), 3);
+
+        mockUnavailableRecommendationModel();
+        for (String endpoint : List.of(RECOMMEND, RECOMMEND_TOOLS)) {
+            requestRecommendation(endpoint, PET_ID, "2035-03-03", 40)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.mode").value("RULE_FALLBACK"))
+                    .andExpect(jsonPath("$.data.fallbackReason").value("MODEL_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.data.routes.length()").value(1))
+                    .andExpect(jsonPath("$.data.routes[0].routeId").value(Long.toString(routeId)))
+                    .andExpect(jsonPath("$.data.routes[0].sessionId").value(Long.toString(secondSessionId)))
+                    .andExpect(jsonPath("$.data.routes[0].startsAt").value("2035-03-02T16:00:00Z"))
+                    .andExpect(jsonPath("$.data.routes[0].endsAt").value("2035-03-02T17:00:00Z"))
+                    .andExpect(jsonPath("$.data.routes[0].price").value(38.50))
+                    .andExpect(jsonPath("$.data.routes[0].availableStock").value(3));
+        }
+    }
+
+    @Test
+    void excludesUnavailableSessionsAndRoutesBeforeTheModelCall() throws Exception {
+        long firstExcluded = routeId * 10;
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 3);
+        addSession(firstExcluded, routeId, FIRST_START, FIRST_END, 0);
+        addSession(firstExcluded + 1, routeId, FIRST_START, FIRST_END, 3);
+        addSession(firstExcluded + 2, routeId, FIRST_START, FIRST_END, 3);
+        addSession(firstExcluded + 3, routeId, FIRST_START, FIRST_END, 3);
+        addSession(firstExcluded + 4, routeId, FIRST_START, FIRST_END, 3);
+        addSession(firstExcluded + 5, routeId, FIRST_START, FIRST_END, 3);
+        addSession(firstExcluded + 6, routeId, FIRST_START, FIRST_END, 3);
+        insertRoute(otherRouteId);
+        addSession(secondSessionId, otherRouteId, FIRST_START, FIRST_END, 3);
+        jdbc.update("UPDATE camp_route SET available_stock = 0 WHERE id = ?", routeId);
+        jdbc.update("UPDATE camp_route SET status = 0 WHERE id = ?", otherRouteId);
+        jdbc.update("UPDATE route_session SET status = ? WHERE id = ?", RouteSessionStatus.DRAFT.getCode(),
+                firstExcluded + 1);
+        jdbc.update("UPDATE route_session SET status = ? WHERE id = ?", RouteSessionStatus.CANCELLED.getCode(),
+                firstExcluded + 2);
+        jdbc.update("UPDATE route_session SET status = ? WHERE id = ?", RouteSessionStatus.SALES_STOPPED.getCode(),
+                firstExcluded + 3);
+        jdbc.update("UPDATE route_session SET booking_deadline_at = ? WHERE id = ?",
+                BOOKED_AT.atOffset(ZoneOffset.UTC).toLocalDateTime(), firstExcluded + 4);
+        jdbc.update("UPDATE route_session SET inventory_ready = 0 WHERE id = ?", firstExcluded + 5);
+        jdbc.update("UPDATE route_session SET price = 40.01 WHERE id = ?", firstExcluded + 6);
+
+        mockUnavailableRecommendationModel();
+        for (String endpoint : List.of(RECOMMEND, RECOMMEND_TOOLS)) {
+            requestRecommendation(endpoint, PET_ID, "2035-03-03", 40)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.mode").value("RULE_FALLBACK"))
+                    .andExpect(jsonPath("$.data.routes.length()").value(1))
+                    .andExpect(jsonPath("$.data.routes[0].sessionId").value(Long.toString(firstSessionId)));
+            requestRecommendation(endpoint, PET_ID, "2035-03-03", 38)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.mode").value("NO_CANDIDATES"))
+                    .andExpect(jsonPath("$.data.routes").isEmpty());
+        }
+        verify(chatModel, times(2)).call(any(Prompt.class));
+    }
+
+    @Test
+    void ignoresHistoricalNullDatesButFiltersCurrentOverlapsForTheExactPet() throws Exception {
+        insertRoute(otherRouteId);
+        long adjacentSessionId = routeId + 3;
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        addSession(secondSessionId, otherRouteId, FIRST_START.plusMinutes(15), FIRST_END.plusHours(1), 2);
+        addSession(adjacentSessionId, otherRouteId, FIRST_END, FIRST_END.plusHours(1), 2);
+        long orderId = booking.book(OWNER_ID, firstSessionId, PET_ID).orderId();
+        jdbc.update("""
+                INSERT INTO appointment_order
+                    (id, user_id, pet_id, route_id, order_status, create_time, update_time, is_deleted)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+                """, 17_111L, OWNER_ID, PET_ID, otherRouteId, OrderStatus.WAIT_PAY.getCode());
+
+        mockUnavailableRecommendationModel();
+        for (String endpoint : List.of(RECOMMEND, RECOMMEND_TOOLS)) {
+            requestRecommendation(endpoint, PET_ID, "2035-03-03", 40)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.routes.length()").value(1))
+                    .andExpect(jsonPath("$.data.routes[0].sessionId").value(Long.toString(adjacentSessionId)));
+            requestRecommendation(endpoint, OTHER_PET_ID, "2035-03-03", 40)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.routes.length()").value(3));
+        }
+        assertThat(orders.getById(orderId).getOrderStatus()).isEqualTo(OrderStatus.WAIT_PAY);
+        assertSessionStock(firstSessionId, 1, 1);
+        assertSessionStock(secondSessionId, 2, 2);
+        assertSessionStock(adjacentSessionId, 2, 2);
+    }
+
+    @Test
+    void rejectsForeignAndIneligiblePetsBeforeInvokingEitherRecommendationModel() throws Exception {
+        insertUser(OUTSIDER_ID);
+        long outsiderPetId = 12_198L;
+        insertPet(OUTSIDER_ID, outsiderPetId);
+        jdbc.update("UPDATE pet_info SET vaccine_status = 0 WHERE id = ?", OTHER_PET_ID);
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+
+        for (String endpoint : List.of(RECOMMEND, RECOMMEND_TOOLS)) {
+            requestRecommendation(endpoint, outsiderPetId, "2035-03-03", 40)
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value(ErrorCode.PET_NOT_FOUND.getCode()));
+            requestRecommendation(endpoint, OTHER_PET_ID, "2035-03-03", 40)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(ErrorCode.PET_NOT_ELIGIBLE.getCode()));
+        }
+        verify(chatModel, never()).call(any(Prompt.class));
+    }
+
+    @Test
+    void ordinaryModelReturnsTheCanonicalSessionAtTheRequestedDate() throws Exception {
+        long exactSessionId = 9_007_199_254_740_993L;
+        addSession(exactSessionId, routeId, FIRST_START, FIRST_END, 2);
+        when(chatModel.getDefaultOptions()).thenReturn(ChatOptions.builder().build());
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            assertThat(prompt.getContents()).contains("2035-03-03", Long.toString(exactSessionId))
+                    .doesNotContain("Mochi", "\"userId\"");
+            return modelText(modelSessionPair(routeId, exactSessionId));
+        });
+
+        requestRecommendation(RECOMMEND, PET_ID, "2035-03-03", 40)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mode").value("MODEL"))
+                .andExpect(jsonPath("$.data.routes[0].sessionId").value(Long.toString(exactSessionId)))
+                .andExpect(jsonPath("$.data.routes[0].title").value(ROUTE_TITLE))
+                .andExpect(jsonPath("$.data.routes[0].price").value(38.50))
+                .andExpect(jsonPath("$.data.routes[0].availableStock").value(2));
+        assertSessionStock(exactSessionId, 2, 2);
+        assertThat(orders.listOwnedOrders(OWNER_ID, null)).isEmpty();
+    }
+
+    @Test
+    void rejectsModelFabricationAndCrossedRouteSessionPairs() throws Exception {
+        insertRoute(otherRouteId);
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        addSession(secondSessionId, otherRouteId, FIRST_START, FIRST_END, 2);
+        when(chatModel.getDefaultOptions()).thenReturn(ChatOptions.builder().build());
+        String addedInventedField = """
+                {"sessions":[{"routeId":"%d","sessionId":"%d","availableStock":999}]}
+                """.formatted(routeId, firstSessionId);
+        when(chatModel.call(any(Prompt.class))).thenReturn(modelText(modelSessionPair(routeId, secondSessionId)),
+                modelText(modelSessionPair(routeId, 9_999_999L)), modelText(addedInventedField));
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            requestRecommendation(RECOMMEND, PET_ID, "2035-03-03", 40)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.mode").value("RULE_FALLBACK"))
+                    .andExpect(jsonPath("$.data.fallbackReason").value("INVALID_RESPONSE"))
+                    .andExpect(jsonPath("$.data.routes.length()").value(2))
+                    .andExpect(jsonPath("$.data.routes[0].sessionId").value(Long.toString(firstSessionId)))
+                    .andExpect(jsonPath("$.data.routes[0].routeId").value(Long.toString(routeId)))
+                    .andExpect(jsonPath("$.data.routes[1].sessionId").value(Long.toString(secondSessionId)))
+                    .andExpect(jsonPath("$.data.routes[1].routeId").value(Long.toString(otherRouteId)));
+        }
+    }
+
+    @Test
+    void toolReturnsOnlyIssuedPairsAndRejectsAnUnissuedPairFromTheSameRequest() throws Exception {
+        insertRoute(otherRouteId);
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        addSession(secondSessionId, otherRouteId, FIRST_START, FIRST_END, 2);
+        long previousDaySessionId = routeId + 3;
+        LocalDateTime previousDay = LocalDateTime.parse("2035-03-02T15:45:00");
+        addSession(previousDaySessionId, routeId, previousDay, previousDay.plusHours(1), 2);
+        jdbc.update("UPDATE route_session SET price = 37.00 WHERE id = ?", firstSessionId);
+        jdbc.update("UPDATE route_session SET price = 35.00 WHERE id = ?", previousDaySessionId);
+        when(chatModel.getDefaultOptions()).thenReturn(ChatOptions.builder().build());
+        AssistantMessage.ToolCall search = new AssistantMessage.ToolCall("search-real", "function",
+                "searchAvailableRoutes", "{\"budget\":\"37\"}");
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            String toolData = toolResultText(prompt);
+            if (toolData.isEmpty()) {
+                return modelToolCall(search);
+            }
+            assertThat(toolData).contains(Long.toString(firstSessionId), "2035-03-03T01:00:00Z")
+                    .doesNotContain(Long.toString(secondSessionId), Long.toString(previousDaySessionId), "Mochi");
+            return modelText(modelSessionPair(routeId, firstSessionId));
+        });
+
+        requestRecommendation(RECOMMEND_TOOLS, PET_ID, "2035-03-03", 40)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mode").value("MODEL"))
+                .andExpect(jsonPath("$.data.routes.length()").value(1))
+                .andExpect(jsonPath("$.data.routes[0].sessionId").value(Long.toString(firstSessionId)))
+                .andExpect(jsonPath("$.data.routes[0].price").value(37));
+
+        doReturn(modelToolCall(search), modelText(modelSessionPair(otherRouteId, secondSessionId)))
+                .when(chatModel).call(any(Prompt.class));
+        requestRecommendation(RECOMMEND_TOOLS, PET_ID, "2035-03-03", 40)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mode").value("RULE_FALLBACK"))
+                .andExpect(jsonPath("$.data.fallbackReason").value("INVALID_RESPONSE"));
+        assertSessionStock(firstSessionId, 2, 2);
+        assertSessionStock(secondSessionId, 2, 2);
+        assertThat(orders.listOwnedOrders(OWNER_ID, null)).isEmpty();
+    }
+
+    @Test
+    void toolCannotChangeTheAuthorizedPetOrExtendTheBudget() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        when(chatModel.getDefaultOptions()).thenReturn(ChatOptions.builder().build());
+        AssistantMessage.ToolCall wrongPet = new AssistantMessage.ToolCall("outside-pet", "function",
+                "getMyPetInfo", "{\"petId\":\"12102\"}");
+        AssistantMessage.ToolCall overBudget = new AssistantMessage.ToolCall("over-budget", "function",
+                "searchAvailableRoutes", "{\"budget\":\"41\"}");
+        when(chatModel.call(any(Prompt.class))).thenReturn(modelToolCall(wrongPet), modelToolCall(overBudget));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            requestRecommendation(RECOMMEND_TOOLS, PET_ID, "2035-03-03", 40)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.mode").value("RULE_FALLBACK"))
+                    .andExpect(jsonPath("$.data.fallbackReason").value("MODEL_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.data.routes[0].sessionId").value(Long.toString(firstSessionId)));
+        }
+        verify(chatModel, times(2)).call(any(Prompt.class));
+        assertSessionStock(firstSessionId, 2, 2);
+    }
+
+    private void mockUnavailableRecommendationModel() {
+        when(chatModel.getDefaultOptions()).thenReturn(ChatOptions.builder().build());
+        when(chatModel.call(any(Prompt.class))).thenThrow(new IllegalStateException("Offline model fixture"));
+    }
+
+    private ResultActions requestRecommendation(String endpoint, long petId, String date, int budget) throws Exception {
+        return mvc.perform(post(endpoint).header("Authorization", bearer(OWNER_ID, UserRole.USER))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"budget":%d,"petId":"%d","requirements":"带宠物散步","date":"%s"}
+                        """.formatted(budget, petId, date)));
+    }
+
+    private static String modelSessionPair(long route, long session) {
+        return """
+                {"sessions":[{"routeId":"%d","sessionId":"%d"}]}
+                """.formatted(route, session);
+    }
+
+    private static ChatResponse modelText(String output) {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(output))));
+    }
+
+    private static ChatResponse modelToolCall(AssistantMessage.ToolCall call) {
+        AssistantMessage message = AssistantMessage.builder().content("").toolCalls(List.of(call)).build();
+        return new ChatResponse(List.of(new Generation(message)));
+    }
+
+    private static String toolResultText(Prompt prompt) {
+        return prompt.getInstructions().stream().filter(ToolResponseMessage.class::isInstance)
+                .map(ToolResponseMessage.class::cast)
+                .map(message -> message.getResponses().toString())
+                .reduce("", String::concat);
     }
 
     @Test

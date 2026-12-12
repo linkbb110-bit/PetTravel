@@ -1,8 +1,16 @@
-"""Fail delivery verification when tests or the Docker inventory suite did not run."""
+"""Fail delivery verification when required test suites did not run."""
 
 from pathlib import Path
 from sys import argv
 from xml.etree import ElementTree
+
+
+REQUIRED_CONTAINER_SUITES = {
+    "com.nfu.pettravel.migration.RouteSessionMysqlMigrationTest": 6,
+    "com.nfu.pettravel.service.ExternalRedisMysqlInventoryIntegrationTest": 4,
+    "com.nfu.pettravel.service.OrderPaymentDeadlineMysqlRedisIntegrationTest": 22,
+    "com.nfu.pettravel.service.SessionBookingMysqlRedisIntegrationTest": 36,
+}
 
 
 def main(report_dir: Path) -> None:
@@ -17,11 +25,11 @@ def main(report_dir: Path) -> None:
     if totals["tests"] < 1 or any(totals[key] for key in ("failures", "errors", "skipped")):
         raise SystemExit("Expected a nonempty suite with no failures, errors or skips.")
 
-    docker_suite = [suite for suite in suites if suite.get("name") ==
-                    "com.nfu.pettravel.service.ExternalRedisMysqlInventoryIntegrationTest"]
-    if len(docker_suite) != 1 or int(docker_suite[0].get("tests", "0")) < 4:
-        raise SystemExit("Expected at least four real MySQL/Redis test cases.")
-    print(f"Real MySQL/Redis suite: {docker_suite[0].get('tests')} executed.")
+    for name, minimum in REQUIRED_CONTAINER_SUITES.items():
+        reports = [suite for suite in suites if suite.get("name") == name]
+        if len(reports) != 1 or int(reports[0].get("tests", "0")) < minimum:
+            raise SystemExit(f"Expected at least {minimum} real container cases in {name}.")
+        print(f"{name.rsplit('.', 1)[-1]}: {reports[0].get('tests')} executed.")
 
 
 if __name__ == "__main__":

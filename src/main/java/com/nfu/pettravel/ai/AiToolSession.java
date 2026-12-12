@@ -4,9 +4,11 @@ import org.springframework.web.client.ResourceAccessException;
 import java.math.BigDecimal;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.atomic.*;
 import static com.nfu.pettravel.ai.RouteRecommendationResponse.Route;
+import static com.nfu.pettravel.ai.RouteRecommendationResponse.CandidateKey;
 
 /** Server-only, request-scoped capability. Never serialized to a model. */
 final class AiToolSession {
@@ -14,16 +16,18 @@ final class AiToolSession {
     final long userId;
     final long petId;
     final BigDecimal budget;
+    final LocalDate date;
     private final long deadline;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicInteger calls = new AtomicInteger();
     volatile List<Route> fallback = List.of();
     volatile boolean prepared;
     private boolean searched;
-    private final Map<String, Route> issued = new LinkedHashMap<>();
+    private final Map<CandidateKey, Route> issued = new LinkedHashMap<>();
 
     AiToolSession(long userId, RouteRecommendationRequest request, Duration timeout) {
         this.userId = userId; this.petId = request.petId(); this.budget = request.budget();
+        this.date = request.date();
         this.deadline = System.nanoTime() + timeout.toNanos();
     }
 
@@ -49,10 +53,11 @@ final class AiToolSession {
 
     synchronized List<Route> record(List<Route> routes) {
         check();
-        Set<String> initial = new HashSet<>();
-        fallback.forEach(route -> initial.add(route.routeId()));
-        List<Route> allowed = routes.stream().filter(route -> initial.contains(route.routeId())).toList();
-        allowed.forEach(route -> issued.put(route.routeId(), route));
+        // 将查询结果限制在本次会话初始化时核验的配对内。同一路线的多个场次应分别保留。
+        Set<CandidateKey> initial = new HashSet<>();
+        fallback.forEach(route -> initial.add(route.key()));
+        List<Route> allowed = routes.stream().filter(route -> initial.contains(route.key())).toList();
+        allowed.forEach(route -> issued.put(route.key(), route));
         searched = true;
         return allowed;
     }

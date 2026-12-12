@@ -58,7 +58,85 @@ Java 17 全量 `clean verify` 执行 285 项，0 失败、0 错误、0 跳过。
 
 C 的 13 个新增容器用例覆盖鉴权、日期边界、价格篡改、快照、停售竞争、容量调整、发布故障和恢复。Java 17 全量 `clean verify` 执行 298 项，0 失败、0 错误、0 跳过，保留 B 的全部 285 个测试名称。四个真实容器套件分别执行 6 项迁移、4 项旧库存、22 项订单付款及 28 项场次测试。详见 `pet008c-full-final.log`。`pet008c-red.log`、`pet008c-focused.log` 和 `pet008c-periodic-red.log` 分别保留了接口缺失、停售预留遗漏和停售容量周期对账遗漏的复现。
 
-独立 MySQL/Redis 容器中的桌面浏览器冒烟验证了账号登录、日期筛选、场次预约、订单刷新与取消。核验 MySQL 中的订单金额和场次，发现预约与取消只增减所选场次，第二个场次保持原有 Redis 库存。浏览器冒烟日志为 `pet008c-browser.log`，移动端模式切换以模拟 HTTP 验证。
+独立 MySQL/Redis 容器中的桌面浏览器冒烟验证了账号登录、日期筛选、场次预约、订单刷新与取消。MySQL 订单对应所选场次及成交金额。预约与取消只增减所选场次的名额，另一场次的 Redis 库存保持不变。浏览器冒烟日志为 `pet008c-browser.log`，移动端模式切换以模拟 HTTP 验证。
+
+### 本地试用场次模式
+
+在当前独立工作树用 Java 17 打包。按 [本地开发说明](development.md) 配置 JWT、OSS 占位、模型关闭及数据库连接。场次试用使用新建的独立 MySQL 库和 Redis 实例。配置数据库地址之前先核对目标库名，因为单独的切换迁移会移除旧预约的全范围唯一索引。
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'
+$env:PETTRAVEL_AI_ENABLED = 'false'
+$env:PETTRAVEL_AI_KNOWLEDGE_ENABLED = 'false'
+.\mvnw.cmd -B -ntp clean verify
+& "$env:JAVA_HOME\bin\java.exe" -jar target/pettravel-0.0.1-SNAPSHOT.jar --server.address=127.0.0.1 --server.port=18080 --pettravel.sessions.booking-mode=SESSION --spring.flyway.locations=classpath:db/migration,classpath:db/session-cutover
+```
+
+打开 [用户端](http://127.0.0.1:18080/travel/index.html) 或 [Swagger UI](http://127.0.0.1:18080/swagger-ui/index.html)。在 Swagger 用本地管理员 JWT 创建启用路线，创建并发布至少两个未来场次。普通用户登录并为自己的已具备疫苗资格宠物选场下单。历史路线模式继续使用现有本地启动脚本，保持连接各自独立的数据实例。
+
+## D · 场次推荐与工具调用
+
+普通推荐 `POST /api/ai/routes/recommend` 和工具推荐 `POST /api/ai/routes/recommend/tools` 继续使用 JWT。请求可增加 `date`，使用北京时间的 `YYYY-MM-DD`。
+
+```json
+{
+  "petId": "123",
+  "budget": 100,
+  "requirements": "想带宠物参加短时户外活动",
+  "date": "2027-01-08"
+}
+```
+
+结构化日期用来过滤出发日。自然语言需求供模型对实际候选排序。知识问答沿用已交付接口及索引。推荐的流程是先验证宠物归属及疫苗资格，再从实际场次筛选预算、日期、可售性和时间冲突，最后从有限候选中返回最多三项。
+
+工具请求用已有的服务端 Tool Context 约束用户、宠物、日期和预算。场次模式的模型输出校验 `routeId` 与 `sessionId` 整组关系。普通推荐从本次候选取结果，工具推荐从模型实际收到的工具结果取结果。Java 用服务端快照填充标题、价格、时间和余量，网页打开场次详情时再次查询。最终预约由用户确认并由写事务重新验证。
+
+API 返回的场次 ID 使用字符串，时间是 UTC ISO 8601，用户界面转换成北京时间。推荐候选使用 MySQL 已提交库存和库存就绪状态。并发的预留、停售、调价或下架都可能改变实际可订状态。
+
+在 LEGACY 模式下，未指定日期的请求沿用原有路线合同。指定日期的请求因缺少可信日程返回无候选，DISABLED 模式也不推荐可订场次。
+
+### 最终验收
+
+- Java 17 执行 `mvnw.cmd -o -B -ntp clean verify`，306 项通过，0 失败、0 错误、0 跳过。逐项对照 Surefire XML，C 的 298 个用例均保留。
+- Testcontainers 实际执行 MySQL 迁移 6 项，以及使用 MySQL 8.4 与 Redis 7.4 的旧库存 4 项、支付与关单 22 项、场次库存、管理与推荐 36 项。D 新增的 8 项使用 Mock ChatModel，覆盖场次筛选、本人宠物资格、时段冲突、伪造或交叉配对、工具未发出的场次、预算与权限。
+- `pet008d-red.log` 保留旧推荐以路线价格查询导致漏掉场次的 RED。 `pet008d-full.log` 保存全量 GREEN。 `scripts/verify-surefire.py` 检查四套容器测试的最低执行数和全量零跳过，使用缺少场次报告的样本验证了拒绝路径。
+- `pet008d-browser.log` 记录真实浏览器与独立 MySQL/Redis 的结果。登录、场次筛选、预约、刷新、取消都通过。关闭模型时，两个推荐接口只返回符合指定日期的实际场次，页面打开预约弹窗时保留日期及场次，数据库订单数与 Redis 余量未因此增加或扣减。
+- 浏览器原生连接不可用，桌面端验证使用本地 Chrome 与已缓存的 Playwright。移动端日期和推荐交接使用模拟接口。真实模型提供商、真实 Embedding 和生产迁移未执行。
+
+场次模式下的规则降级响应示例。
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "mode": "RULE_FALLBACK",
+    "fallbackReason": "NOT_CONFIGURED",
+    "routes": [{
+      "routeId": "123",
+      "sessionId": "456",
+      "title": "示例营地路线",
+      "price": 58.00,
+      "startsAt": "2027-01-08T01:00:00Z",
+      "endsAt": "2027-01-08T03:00:00Z",
+      "availableStock": 2
+    }]
+  }
+}
+```
+
+## 变更文件与提交
+
+| 阶段 | 本地提交 | 核心文件 |
+| --- | --- | --- |
+| A | `a93fc58` | `RouteSession`、`RouteSessionStatus`、`RouteSessionMapper`，订单及任务映射，`db/migration` 中的 B1 与 V20261211.01–.03，真实迁移测试 |
+| B | `8a66cfe` | `SessionBookingMode`、`SessionBookingService`、`SessionBookingTransactionService`、`SessionInventoryGateway`、场次 Lua、取消事务、恢复任务、V20261211.99 切换脚本 |
+| C | `f426149` | `AdminRouteSessionController`、`RouteSessionController`、`RouteSessionManagementService`、`RouteSessionAvailability`、本人订单查询、`static/travel/app.js` |
+| D | 当前分支 HEAD | `AiRouteRecommendationService`、`AiToolRecommendationService`、`AiToolSession`、`AiReadOnlyTools`、推荐模型及 DTO、共用场次查询、网页 AI 面板、Surefire 验收脚本 |
+
+分支 `codex/pet-008-route-sessions` 从 `65b8ceb` 起步。用 `git diff --name-status 65b8ceb..HEAD` 查看完整文件清单。
+
+原测试变更限于依赖接线和更强的覆盖。 `CampRouteServiceImplTest` 注入 LEGACY 模式以保留路线回归。 `OrderCancellationTransactionServiceTest` 注入场次 Mapper 后保留原有释放断言。 `InventoryRecoveryTaskTest` 增加归属与扫描隔离，旧路线确认用例明确设置已有订单归属。H2 测试 Schema 增补兼容字段和约束，关键并发、事务和恢复继续用真实容器验证。
 
 ## 库存归属与数据关系
 
@@ -139,6 +217,20 @@ sequenceDiagram
 4. [SessionInventoryReconciliationService](../src/main/java/com/nfu/pettravel/service/SessionInventoryReconciliationService.java) 通过独立事务同步已提交库存。预扣仍在途时暂缓对账，补偿作业继续重试。
 
 路线下架或场次停售只影响新预约，已形成的订单依自身状态和 PET-007 支付时限处理。场次出发、结束与预约截止按 UTC 整秒比较，日期检索和网页显示按 Asia/Shanghai。截止时刻相等即不可预约。订单创建时钟与支付截止算法继续沿用 PET-007。
+
+## 遗留风险和发布核对
+
+| 事项 | 当前措施及剩余工作 |
+| --- | --- |
+| 新旧版本混跑 | 启动时校验预约模式与 MySQL 唯一约束。已有旧进程不会自带这项保护，切换前须停止旧入口、在途写入和定时任务。 |
+| 回退 | 演练应使用生产同版本的备份副本。切换后有场次订单时保留认识双库存归属的制品，必要时先进入 DISABLED 暂停新预约并向前修复。 |
+| 历史时间与金额 | 旧数据缺乏可靠值，保留原字段和路线归属。无历史出行时段的订单无法参加跨场次冲突判断。 |
+| 支付截止持久化 | 仍使用 PET-007 创建时钟与可配置窗口。订单级持久化截止时刻是独立技术债。 |
+| 场次恢复作业规模 | 定时扫描仍按数据库归属检查 Redis。大规模上线前应验证场次数与 Redis 往返开销，评估分页或按活跃范围调度。 |
+| 任务领取代次 | 绝对库存对账和周期兜底限制重复执行的影响。对跨实例领取、重置和完成消息做代次校验仍可加强。 |
+| 推荐数据读取耗时 | 新增候选数量上限和 SQL 筛选。普通推荐内的候选查询沿用同类调用路径，Spring 的事务代理不会为该内部调用单独设置语句时限。已保留提供商超时，数据库拥塞下的端到端时延仍需压测。 |
+| Flyway 兼容提示 | 真实 MySQL 8.4 用例覆盖了空库、历史库与切换路径。Flyway 10.20.1 对 8.4 仍给出超出已测试版本的提示。 |
+| 真实模型 | 只使用 Mock、已有本地协议和关闭模型的规则降级链路验证。实际提供商和真实语义检索留在单独验收。 |
 
 ## Java 后端复习题
 

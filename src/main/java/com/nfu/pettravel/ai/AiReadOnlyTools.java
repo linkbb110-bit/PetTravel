@@ -33,7 +33,7 @@ public final class AiReadOnlyTools {
         return new PetView(pet.getBreed(), pet.getAge(), pet.getVaccineStatus().getCode(), pet.getCharacterTags());
     }
 
-    @Tool(name = "searchAvailableRoutes", description = "Read real active non-deleted routes with positive route-level stock. Returns at most 20 candidate IDs, titles and prices. No location, date, suitability or booking guarantee.")
+    @Tool(name = "searchAvailableRoutes", description = "Read up to 20 eligible candidates within the authenticated request scope. Session booking returns route and session IDs, UTC times, session price and stock. Legacy booking returns route IDs and route prices without dates. The stock snapshot is not a booking guarantee.")
     public List<Route> searchAvailableRoutes(@ToolParam(description = "Nonnegative plain decimal budget string, at most 2 fraction digits, no greater than the request budget") String budget,
                                             ToolContext context) {
         return metrics.measure("tool", "searchAvailableRoutes", () -> search(budget, context));
@@ -46,7 +46,8 @@ public final class AiReadOnlyTools {
             throw new IllegalArgumentException("Invalid budget");
         BigDecimal amount = new BigDecimal(budget);
         if (amount.compareTo(session.budget) > 0) throw new IllegalArgumentException("Budget exceeds request");
-        return session.record(data.findCandidates(amount));
+        // 日期与具备资格的宠物来自经过鉴权的请求上下文，模型只允许缩小预算。
+        return session.record(data.findCandidates(amount, session.petId, session.date));
     }
 
     private AiToolSession session(ToolContext context) {

@@ -125,11 +125,14 @@ async function refresh() {
 }
 
 function routeCard(route, index, session, recommend = false) {
+    const hasSession = Boolean(route.sessionId && route.startsAt && route.endsAt);
     return node('article', { class: 'route-card' + (recommend ? ' compact' : '') },
         !recommend && node('div', { class: 'route-photo ' + art[index % art.length], title: '路线示意图', 'aria-hidden': 'true' }),
         node('div', { class: 'route-summary' }, node('h3', {}, route.title),
+            hasSession && node('p', { class: 'info' },
+                travelPeriod(route.startsAt, route.endsAt) + ' · 剩余 ' + route.availableStock),
             node('div', { class: 'route-actions' }, node('strong', { class: 'price' }, price(route.price)),
-                button('查看路线', () => showBooking(route, session)))));
+                button(hasSession ? '查看场次' : '查看路线', () => showBooking(route, session)))));
 }
 
 async function showRoutes(session, signal) {
@@ -418,20 +421,24 @@ async function showAssistant(session, signal) {
     const recommendForm = pets.length ? form([
         node('div', { class: 'field-pair' }, field('出游宠物', petPicker(pets)),
             field('预算（元）', input('budget', { type: 'number', min: 0, max: 1000000, step: '0.01', required: true, placeholder: '请输入预算' }))),
+        field('出行日期（北京时间，可选）', input('date', { type: 'date', min: travelDate(Date.now()) })),
         field('出行需求', node('textarea', { name: 'requirements', rows: 4, maxlength: 1000,
             required: true, placeholder: '例如：周末想找一条轻松的散步路线。' })),
         node('label', { class: 'check' }, input('tools', { type: 'checkbox' }), '允许模型查询宠物和路线信息')
     ], '获取路线推荐', async data => {
         recommendation.replaceChildren();
+        const body = { petId: data.petId, budget: data.budget, requirements: data.requirements.trim() };
+        if (data.date) body.date = data.date;
         const result = await request('ai/routes/recommend' + (data.tools ? '/tools' : ''), {
-            method: 'POST', body: { petId: data.petId, budget: data.budget, requirements: data.requirements.trim() },
-            session, signal
+            method: 'POST', body, session, signal
         });
         const reason = fallbackReasons[result.fallbackReason] || '模型暂不可用';
         if (result.mode === 'RULE_FALLBACK') {
             recommendation.append(node('p', { class: 'info' }, reason + '，以下为规则推荐结果。'));
         }
-        if (result.routes.length === 0) recommendation.append(node('p', { class: 'info' }, '当前条件下没有符合要求的路线。'));
+        if (result.routes.length === 0) {
+            recommendation.append(node('p', { class: 'info' }, '当前条件下没有符合要求的出行选项。'));
+        }
         recommendation.append(...result.routes.map((route, index) => routeCard(route, index, session, true)));
     }) : empty('先添加宠物档案', '路线推荐需要从你的宠物档案中选择一只。', link('添加宠物', '#pets', 'primary'));
     const questionForm = form([
