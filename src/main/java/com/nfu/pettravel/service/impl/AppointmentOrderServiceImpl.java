@@ -45,7 +45,8 @@ public class AppointmentOrderServiceImpl
                         AppointmentOrder::getOrderStatus, AppointmentOrder::getCreateTime, AppointmentOrder::getSessionId,
                         AppointmentOrder::getSessionStartsAt, AppointmentOrder::getSessionEndsAt,
                         AppointmentOrder::getOrderAmount, AppointmentOrder::getCurrency,
-                        AppointmentOrder::getRouteTitleSnapshot)
+                        AppointmentOrder::getRouteTitleSnapshot, AppointmentOrder::getPaymentDeadlineAtUtc,
+                        AppointmentOrder::getPaymentPolicy)
                 .eq(AppointmentOrder::getUserId, userId)
                 .eq(AppointmentOrder::getIsDeleted, 0)
                 .lt(before != null, AppointmentOrder::getId, before)
@@ -57,18 +58,21 @@ public class AppointmentOrderServiceImpl
     @Transactional(rollbackFor = Exception.class)
     public boolean pay(long orderId, long userId) {
         AppointmentOrderMapper mapper = getBaseMapper();
-        Integer status = mapper.lockOwnedOrderStatus(orderId, userId);
-        if (status == null) {
+        AppointmentOrder order = mapper.lockOwnedOrder(orderId, userId);
+        if (order == null) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
         }
-        if (status == OrderStatus.PAID.getCode() || status == OrderStatus.COMPLETED.getCode()) {
+        if (!paymentWindow.permitsDemoPayment(order.getPaymentPolicy())) {
+            throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID, "该订单不支持演示支付");
+        }
+        if (order.getOrderStatus() == OrderStatus.PAID || order.getOrderStatus() == OrderStatus.COMPLETED) {
             return true;
         }
 
         // 锁等待可能跨过支付截止，取得行锁后才采样时钟。
-        LocalDateTime decisionTime = paymentWindow.now();
-        if (mapper.markPaid(orderId, userId, paymentWindow.expiredCreationCutoff(decisionTime),
-                decisionTime.truncatedTo(ChronoUnit.SECONDS)) != 1) {
+        OrderPaymentWindow.PaymentTime decision = paymentWindow.sample();
+        if (mapper.markPaid(orderId, userId, paymentWindow.historicalCutoff(decision),
+                decision.utcSecond(), decision.localTime().truncatedTo(ChronoUnit.SECONDS)) != 1) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
         }
         return true;

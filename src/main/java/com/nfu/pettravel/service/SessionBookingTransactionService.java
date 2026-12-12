@@ -90,7 +90,8 @@ public class SessionBookingTransactionService {
         if (!inventory.isReserved(sessionId, orderId)) {
             throw new BusinessException(ErrorCode.INVENTORY_BUSY);
         }
-        LocalDateTime now = utcNow();
+        OrderPaymentWindow.BookingTime bookingTime = paymentWindow.bookingTime(session.getStartsAt());
+        LocalDateTime now = bookingTime.createdAtUtc();
         requireOpenSession(session, now);
         if (sessionMapper.update(null, Wrappers.<RouteSession>lambdaUpdate()
                 .eq(RouteSession::getId, sessionId)
@@ -105,7 +106,7 @@ public class SessionBookingTransactionService {
             throw new BusinessException(ErrorCode.STOCK_INSUFFICIENT);
         }
 
-        insertOrder(orderId, userId, petId, route, session);
+        insertOrder(orderId, userId, petId, route, session, bookingTime);
         inventoryTaskService.createSessionReservationConfirmTask(orderId, routeId, sessionId);
         return new SessionBookingService.Booked(orderId, sessionId, session.getPrice(), CURRENCY,
                 session.getAvailableStock() - 1L, OrderStatus.WAIT_PAY);
@@ -161,9 +162,9 @@ public class SessionBookingTransactionService {
                 .last("LIMIT 1")) != null;
     }
 
-    private void insertOrder(long orderId, long userId, long petId, CampRoute route, RouteSession session) {
-        // 订单创建时间沿用支付窗口的时间基准，场次快照直接复制持久化的 UTC 值。
-        LocalDateTime now = paymentWindow.now().truncatedTo(ChronoUnit.SECONDS);
+    private void insertOrder(long orderId, long userId, long petId, CampRoute route,
+                             RouteSession session, OrderPaymentWindow.BookingTime bookingTime) {
+        // 兼容展示沿用旧创建时钟，固定截止与场次时间使用 UTC。
         AppointmentOrder order = new AppointmentOrder();
         order.setId(orderId);
         order.setUserId(userId);
@@ -175,9 +176,11 @@ public class SessionBookingTransactionService {
         order.setSessionStartsAt(session.getStartsAt());
         order.setSessionEndsAt(session.getEndsAt());
         order.setRouteTitleSnapshot(route.getTitle());
+        order.setPaymentPolicy(paymentWindow.policyFor(session.getPrice()));
+        order.setPaymentDeadlineAtUtc(bookingTime.deadlineAtUtc());
         order.setOrderStatus(OrderStatus.WAIT_PAY);
-        order.setCreateTime(now);
-        order.setUpdateTime(now);
+        order.setCreateTime(bookingTime.legacyCreationTime());
+        order.setUpdateTime(bookingTime.legacyCreationTime());
         order.setIsDeleted(0);
         try {
             if (orderMapper.insert(order) != 1) {

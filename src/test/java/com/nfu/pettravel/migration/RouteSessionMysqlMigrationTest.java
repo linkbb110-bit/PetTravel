@@ -29,6 +29,8 @@ class RouteSessionMysqlMigrationTest {
 
     private static final String LEGACY_VERSION = "20261119.02";
     private static final String STAGE_A_VERSION = "20261211.03";
+    private static final String SESSION_CUTOVER_VERSION = "20261211.99";
+    private static final String TRADE_SCHEMA_VERSION = "20261213.03";
     private static final String LEGACY_ORDER_COLUMNS = """
             id, user_id, pet_id, route_id, order_status, pay_time, create_time, update_time, is_deleted
             """;
@@ -74,6 +76,89 @@ class RouteSessionMysqlMigrationTest {
         assertThat(rowCount("route_session")).isZero();
         assertThat(rowCount("inventory_compensation_task")).isZero();
         assertThat(migration.migrate().migrationsExecuted).isZero();
+    }
+
+    @Test
+    void shouldBootstrapTradeLedgerAndFixedDeadlineFromEmptyDatabase() {
+        Flyway migration = flyway(TRADE_SCHEMA_VERSION);
+
+        migration.migrate();
+
+        assertThat(migration.info().current().getVersion().toString()).isEqualTo(TRADE_SCHEMA_VERSION);
+        assertThat(jdbc.queryForObject("""
+                SELECT datetime_precision FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'appointment_order'
+                  AND column_name = 'payment_deadline_at_utc'
+                """, Integer.class)).isZero();
+        for (String table : List.of("payment_attempt", "refund_order", "trade_operation",
+                "trade_fact_inbox", "trade_exception")) {
+            assertThat(rowCount(table)).isZero();
+        }
+        assertThat(migration.migrate().migrationsExecuted).isZero();
+    }
+
+    @Test
+    void shouldAddTradeLedgerAfterSessionCutoverWithoutInventingHistoricalPaymentData() {
+        cutoverFlyway(SESSION_CUTOVER_VERSION, false).migrate();
+        seedLegacyOrders();
+        insertSession(101L, 1L);
+        insertSessionOrder(12L, 20L, 31L, 1L, 101L, 0, 0);
+        List<Map<String, Object>> originalOrders = legacyOrders();
+        List<Map<String, Object>> originalSnapshots = jdbc.queryForList(
+                "SELECT " + ORDER_SNAPSHOT_COLUMNS + " FROM appointment_order ORDER BY id");
+
+        cutoverFlyway(TRADE_SCHEMA_VERSION, false).migrate();
+
+        assertThat(legacyOrders()).isEqualTo(originalOrders);
+        assertThat(jdbc.queryForList("SELECT " + ORDER_SNAPSHOT_COLUMNS + " FROM appointment_order ORDER BY id"))
+                .isEqualTo(originalSnapshots);
+        assertThat(jdbc.queryForList("""
+                SELECT payment_deadline_at_utc, payment_policy, close_reason, applied_payment_id
+                FROM appointment_order ORDER BY id
+                """)).hasSize(3).allSatisfy(row -> assertThat(row.values()).hasSize(4).containsOnlyNulls());
+        assertThat(rowCount("payment_attempt")).isZero();
+        assertThat(rowCount("refund_order")).isZero();
+        assertThat(orderUniqueIndexes()).doesNotContain("uk_order_user_route_active")
+                .contains("uk_order_legacy_route_active", "uk_order_session_pet_active");
+    }
+
+    @Test
+    void shouldAllowControlledOutOfOrderCutoverAfterAddingTradeLedgerToLegacyDatabase() {
+        flyway(TRADE_SCHEMA_VERSION).migrate();
+        seedLegacyOrders();
+        List<Map<String, Object>> original = legacyOrders();
+        assertThat(orderUniqueIndexes()).contains("uk_order_user_route_active");
+
+        assertThat(cutoverFlyway(TRADE_SCHEMA_VERSION, true).migrate().migrationsExecuted).isEqualTo(1);
+
+        assertThat(legacyOrders()).isEqualTo(original);
+        assertThat(orderUniqueIndexes()).doesNotContain("uk_order_user_route_active")
+                .contains("uk_order_legacy_route_active", "uk_order_session_pet_active");
+        Flyway regularStartup = cutoverFlyway(TRADE_SCHEMA_VERSION, false);
+        regularStartup.validate();
+        assertThat(regularStartup.migrate().migrationsExecuted).isZero();
+    }
+
+    @Test
+    void shouldEnforceOneActiveAttemptAndRefundAgainstItsOriginalPayment() {
+        flyway(TRADE_SCHEMA_VERSION).migrate();
+        insertRoute(1L);
+        insertLegacyOrder(10L, 20L, 30L, 1L, 0);
+        jdbc.update("""
+                UPDATE appointment_order SET order_amount = 20.00, currency = 'CNY',
+                    payment_policy = 'GATEWAY', payment_deadline_at_utc = '2026-12-01 02:05:00' WHERE id = 10
+                """);
+        insertPaymentAttempt(40L, "OPEN");
+        assertThatThrownBy(() -> insertPaymentAttempt(41L, "UNKNOWN"))
+                .hasMessageContaining("uk_payment_active_attempt");
+        jdbc.update("UPDATE payment_attempt SET status = 'SUCCEEDED' WHERE id = 40");
+
+        assertThatThrownBy(() -> insertRefundOrder(50L, 2001L))
+                .hasMessageContaining("fk_refund_original_payment");
+        insertRefundOrder(50L, 2000L);
+        assertThatThrownBy(() -> insertRefundOrder(51L, 2000L))
+                .hasMessageContaining("uk_refund_active_payment");
+        assertThat(rowCount("refund_order")).isOne();
     }
 
     @Test
@@ -227,6 +312,48 @@ class RouteSessionMysqlMigrationTest {
                 .cleanDisabled(false)
                 .target(target)
                 .load();
+    }
+
+    private Flyway cutoverFlyway(String target, boolean outOfOrder) {
+        return Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration", "classpath:db/session-cutover")
+                .baselineOnMigrate(true)
+                .baselineVersion("0")
+                .validateMigrationNaming(true)
+                .outOfOrder(outOfOrder)
+                .target(target)
+                .load();
+    }
+
+    private List<String> orderUniqueIndexes() {
+        return jdbc.queryForList("""
+                SELECT DISTINCT index_name FROM information_schema.statistics
+                WHERE table_schema = DATABASE() AND table_name = 'appointment_order' AND non_unique = 0
+                """, String.class);
+    }
+
+    private void insertPaymentAttempt(long id, String status) {
+        jdbc.update("""
+                INSERT INTO payment_attempt
+                    (id, order_id, user_id, merchant_payment_no, provider_account, channel,
+                     amount_minor, currency, status, idempotency_key, request_hash, create_time_utc, update_time_utc)
+                VALUES (?, 10, 20, CONCAT('payment-', ?), 'rehearsal', 'MOCK',
+                        2000, 'CNY', ?, CONCAT('request-', ?), REPEAT('1', 64),
+                        '2026-12-01 02:00:00', '2026-12-01 02:00:00')
+                """, id, id, status, id);
+    }
+
+    private void insertRefundOrder(long id, long amountMinor) {
+        jdbc.update("""
+                INSERT INTO refund_order
+                    (id, order_id, payment_id, merchant_refund_no, provider_account, channel,
+                     amount_minor, currency, status, requested_by, reason_code, idempotency_key, request_hash,
+                     create_time_utc, update_time_utc)
+                VALUES (?, 10, 40, CONCAT('refund-', ?), 'rehearsal', 'MOCK',
+                        ?, 'CNY', 'REQUESTED', 20, 'CANCEL', CONCAT('request-', ?), REPEAT('1', 64),
+                        '2026-12-01 02:00:00', '2026-12-01 02:00:00')
+                """, id, id, amountMinor, id);
     }
 
     private void loadLegacySchema() {

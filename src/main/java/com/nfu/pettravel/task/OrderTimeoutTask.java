@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.LongPredicate;
 
 @Component
 @Slf4j
@@ -34,12 +35,22 @@ public class OrderTimeoutTask {
             fixedDelayString = "${pettravel.order.timeout-scan-delay:60000}",
             initialDelayString = "${pettravel.order.timeout-scan-initial-delay:30000}")
     public void cancelTimeoutOrders() {
-        LocalDateTime expiredCutoff = paymentWindow.expiredCreationCutoff(paymentWindow.now());
-        List<Long> orderIds = orderMapper.findTimeoutOrderIds(expiredCutoff, batchSize);
+        OrderPaymentWindow.PaymentTime decision = paymentWindow.sample();
+        LocalDateTime decisionUtc = decision.utcSecond();
+        cancel(orderMapper.findFixedTimeoutOrderIds(decisionUtc, batchSize),
+                orderId -> cancellationService.closeExpiredFixed(orderId, decisionUtc));
+        LocalDateTime historicalCutoff = paymentWindow.historicalCutoff(decision);
+        if (historicalCutoff != null) {
+            cancel(orderMapper.findTimeoutOrderIds(historicalCutoff, batchSize),
+                    orderId -> cancellationService.closeExpired(orderId, historicalCutoff));
+        }
+    }
+
+    private void cancel(List<Long> orderIds, LongPredicate close) {
         int cancelled = 0;
         for (Long orderId : orderIds) {
             try {
-                if (cancellationService.closeExpired(orderId, expiredCutoff)) {
+                if (close.test(orderId)) {
                     cancelled++;
                 }
             } catch (RuntimeException exception) {

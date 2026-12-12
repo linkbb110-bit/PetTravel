@@ -16,9 +16,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
-
 @Service
 public class BookingTransactionServiceImpl implements BookingTransactionService {
     private final AppointmentOrderMapper orderMapper;
@@ -52,16 +49,25 @@ public class BookingTransactionServiceImpl implements BookingTransactionService 
             throw new BusinessException(ErrorCode.STOCK_INSUFFICIENT);
         }
 
-        // 现有 DATETIME 不保存小数秒，写入前截断，避免数据库舍入改变支付窗口。
-        LocalDateTime now = paymentWindow.now().truncatedTo(ChronoUnit.SECONDS);
+        // 原子扣减已经持有路线锁，此时当前读取得成交价，避免引用较早的查询快照。
+        CampRoute snapshot = routeMapper.lockCheckoutSnapshot(routeId);
+        if (snapshot == null || snapshot.getPrice() == null) {
+            throw new BusinessException(ErrorCode.ROUTE_UNAVAILABLE);
+        }
+        OrderPaymentWindow.BookingTime bookingTime = paymentWindow.bookingTime(null);
         AppointmentOrder order = new AppointmentOrder();
         order.setId(orderId);
         order.setUserId(userId);
         order.setPetId(petId);
         order.setRouteId(routeId);
+        order.setRouteTitleSnapshot(snapshot.getTitle());
+        order.setOrderAmount(snapshot.getPrice());
+        order.setCurrency("CNY");
+        order.setPaymentPolicy(paymentWindow.policyFor(snapshot.getPrice()));
+        order.setPaymentDeadlineAtUtc(bookingTime.deadlineAtUtc());
         order.setOrderStatus(OrderStatus.WAIT_PAY);
-        order.setCreateTime(now);
-        order.setUpdateTime(now);
+        order.setCreateTime(bookingTime.legacyCreationTime());
+        order.setUpdateTime(bookingTime.legacyCreationTime());
         order.setIsDeleted(0);
         try {
             if (orderMapper.insert(order) != 1) {

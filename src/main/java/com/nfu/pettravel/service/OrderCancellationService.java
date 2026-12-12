@@ -47,6 +47,11 @@ public class OrderCancellationService {
         return releaseAfterCommit(transactionService.closeExpiredWaitPay(orderId, expiredCutoff));
     }
 
+    /** 使用固定截止重新判定逾期，只由成功关单的事务登记一笔库存释放。 */
+    public boolean closeExpiredFixed(long orderId, LocalDateTime decisionUtc) {
+        return releaseAfterCommit(transactionService.closeExpiredFixed(orderId, decisionUtc));
+    }
+
     private boolean releaseAfterCommit(CancelledOrder result) {
         if (!result.cancelled()) {
             return false;

@@ -41,6 +41,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -154,6 +155,47 @@ class OrderPaymentDeadlineMysqlRedisIntegrationTest {
     }
 
     @Test
+    void shouldSnapshotRoutePriceAndFixedUtcDeadlineForNewRouteOrders() {
+        long id = booking.book(OWNER_ID, routeId, PET_ID).orderId();
+        jdbc.update("UPDATE camp_route SET price = 79 WHERE id = ?", routeId);
+
+        assertThat(orders.selectById(id).getOrderAmount()).isEqualByComparingTo("20.00");
+        assertThat(orders.selectById(id).getCurrency()).isEqualTo("CNY");
+        assertThat(jdbc.queryForObject("SELECT payment_deadline_at_utc FROM appointment_order WHERE id = ?",
+                LocalDateTime.class, id)).isEqualTo(LocalDateTime.ofInstant(CREATED.plus(PAYMENT_WINDOW), ZoneOffset.UTC));
+        assertStock(CAPACITY - 1, CAPACITY - 1);
+    }
+
+    @Test
+    void shouldContinueToCloseHistoricalPendingOrdersUsingLegacyTimeRule() {
+        long id = bookAtFixtureTime();
+        clearNewPaymentData(id);
+        time.set(CREATED.plus(PAYMENT_WINDOW));
+
+        assertThat(tryPay(id)).isFalse();
+        timeout.cancelTimeoutOrders();
+
+        assertReleasedOnce(id);
+        assertThat(orders.selectById(id).getOrderAmount()).isNull();
+        assertThat(jdbc.queryForObject("SELECT payment_deadline_at_utc FROM appointment_order WHERE id = ?",
+                LocalDateTime.class, id)).isNull();
+    }
+
+    @Test
+    void shouldUseEarlierStoredDeadlineEvenWhenCurrentWindowWouldAllowPayment() {
+        long id = bookAtFixtureTime();
+        Instant storedDeadline = CREATED.plusSeconds(30);
+        jdbc.update("UPDATE appointment_order SET payment_deadline_at_utc = ? WHERE id = ?",
+                LocalDateTime.ofInstant(storedDeadline, ZoneOffset.UTC), id);
+        time.set(storedDeadline);
+
+        assertThat(tryPay(id)).isFalse();
+        timeout.cancelTimeoutOrders();
+
+        assertReleasedOnce(id);
+    }
+
+    @Test
     void shouldPersistCreationTimeUsingTheOrderClockAtSecondPrecision() {
         time.set(CREATED.plusMillis(995));
         long orderId = booking.book(OWNER_ID, routeId, PET_ID).orderId();
@@ -181,7 +223,7 @@ class OrderPaymentDeadlineMysqlRedisIntegrationTest {
             new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
                 jdbc.queryForObject("SELECT id FROM appointment_order WHERE id = ? FOR UPDATE", Long.class, orderId);
                 attempt.set(executor.submit(() -> tryPay(orderId)));
-                awaitSqlOnAnotherConnection("SELECT order_status%FOR UPDATE%");
+                awaitSqlOnAnotherConnection("SELECT%order_status%FROM appointment_order%user_id%FOR UPDATE%");
                 time.set(CREATED.plus(PAYMENT_WINDOW));
             });
 
@@ -234,7 +276,7 @@ class OrderPaymentDeadlineMysqlRedisIntegrationTest {
                 assertThat(payment.pay(orderId, OWNER_ID)).isTrue();
                 time.set(CREATED.plus(PAYMENT_WINDOW));
                 scan.set(executor.submit(timeout::cancelTimeoutOrders));
-                awaitSqlOnAnotherConnection("UPDATE appointment_order%create_time%");
+                awaitSqlOnAnotherConnection("UPDATE appointment_order%payment_deadline_at_utc%");
             });
 
             scan.get().get(10, TimeUnit.SECONDS);
@@ -301,9 +343,22 @@ class OrderPaymentDeadlineMysqlRedisIntegrationTest {
     @Test
     void shouldRecheckTheCutoffWhenWritingAutomaticClosure() {
         long orderId = bookAtFixtureTime();
+        clearNewPaymentData(orderId);
         LocalDateTime oldCutoff = LocalDateTime.ofInstant(CREATED.minusSeconds(1), ORDER_ZONE);
 
         assertThat(cancellation.closeExpired(orderId, oldCutoff)).isFalse();
+        assertStatus(orderId, OrderStatus.WAIT_PAY);
+        assertStock(CAPACITY - 1, CAPACITY - 1);
+        assertReleaseState(orderId, null);
+    }
+
+    @Test
+    void shouldRecheckTheFixedCutoffWhenWritingAutomaticClosure() {
+        long orderId = bookAtFixtureTime();
+        LocalDateTime beforeDeadline = LocalDateTime.ofInstant(
+                CREATED.plus(PAYMENT_WINDOW).minusSeconds(1), ZoneOffset.UTC);
+
+        assertThat(cancellation.closeExpiredFixed(orderId, beforeDeadline)).isFalse();
         assertStatus(orderId, OrderStatus.WAIT_PAY);
         assertStock(CAPACITY - 1, CAPACITY - 1);
         assertReleaseState(orderId, null);
@@ -453,6 +508,14 @@ class OrderPaymentDeadlineMysqlRedisIntegrationTest {
         jdbc.update("UPDATE appointment_order SET create_time = ? WHERE id = ?",
                 LocalDateTime.ofInstant(CREATED, ORDER_ZONE), id);
         return id;
+    }
+
+    private void clearNewPaymentData(long id) {
+        jdbc.update("""
+                UPDATE appointment_order
+                SET payment_deadline_at_utc = NULL, payment_policy = NULL, order_amount = NULL, currency = NULL
+                WHERE id = ?
+                """, id);
     }
 
     private boolean tryPay(long id) {

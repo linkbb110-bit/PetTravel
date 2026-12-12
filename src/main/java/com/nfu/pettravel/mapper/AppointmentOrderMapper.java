@@ -58,14 +58,17 @@ public interface AppointmentOrderMapper extends BaseMapper<AppointmentOrder> {
     int closeExpiredWaitPay(@Param("orderId") long orderId,
                             @Param("expiredCutoff") LocalDateTime expiredCutoff);
 
+    /** 对具有固定 UTC 截止的订单重新校验截止及状态。 */
+    int closeExpiredFixed(@Param("orderId") long orderId, @Param("decisionUtc") LocalDateTime decisionUtc);
+
     /**
      * 锁定本人未被删除的订单，供付款事务在取得锁后取时并判断重试。
      *
      * @param orderId 订单编号
      * @param userId 认证用户编号
-     * @return 当前状态编码，订单不可见时为空
+     * @return 取得行锁后的当前订单，订单不可见时为空
      */
-    Integer lockOwnedOrderStatus(@Param("orderId") long orderId, @Param("userId") long userId);
+    AppointmentOrder lockOwnedOrder(@Param("orderId") long orderId, @Param("userId") long userId);
 
     /**
      * 原子支付本人仍在期限之内的待支付订单。
@@ -73,15 +76,19 @@ public interface AppointmentOrderMapper extends BaseMapper<AppointmentOrder> {
      * @param orderId 订单编号
      * @param userId 认证用户编号
      * @param expiredCutoff 已到期订单创建时间的包含上界
+     * @param decisionUtc 取得行锁后的 UTC 时间
      * @param paidAt 支付记录时间，按 DATETIME 秒精度传入
      * @return 实际付款的订单行数
      */
     int markPaid(@Param("orderId") long orderId, @Param("userId") long userId,
-                 @Param("expiredCutoff") LocalDateTime expiredCutoff, @Param("paidAt") LocalDateTime paidAt);
+                 @Param("expiredCutoff") LocalDateTime expiredCutoff,
+                 @Param("decisionUtc") LocalDateTime decisionUtc, @Param("paidAt") LocalDateTime paidAt);
 
     int markCompleted(@Param("orderId") long orderId);
 
     List<Long> findTimeoutOrderIds(@Param("deadline") LocalDateTime deadline, @Param("limit") int limit);
+
+    List<Long> findFixedTimeoutOrderIds(@Param("decisionUtc") LocalDateTime decisionUtc, @Param("limit") int limit);
 
 }
 

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.nfu.pettravel.enums.OrderStatus;
+import com.nfu.pettravel.enums.PaymentPolicy;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import lombok.Data;
@@ -48,6 +49,14 @@ public class AppointmentOrder {
     private LocalDateTime sessionEndsAt;
     /** 预约时的路线名称，后续改名不影响历史订单。 */
     private String routeTitleSnapshot;
+    /** 下单时确定的 UTC 支付截止，历史订单无依据时为空。 */
+    private LocalDateTime paymentDeadlineAtUtc;
+    /** 创建时确定交易归属，历史订单为空。 */
+    private PaymentPolicy paymentPolicy;
+    /** 关单原因，历史数据保留原值。 */
+    private String closeReason;
+    /** 获准应用到订单的付款流水，最多一笔。 */
+    private Long appliedPaymentId;
 
     /**
      * 订单状态: 0-待支付, 1-已支付(预订成功), 2-已取消(超时或主动), 3-已核销/完成

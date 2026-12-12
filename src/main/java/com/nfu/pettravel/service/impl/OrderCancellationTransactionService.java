@@ -35,7 +35,7 @@ public class OrderCancellationTransactionService {
 
     @Transactional(rollbackFor = Exception.class)
     public CancelledOrder cancelWaitPay(long orderId, Long expectedUserId) {
-        return cancel(orderId, expectedUserId, null);
+        return cancel(orderId, expectedUserId, null, null);
     }
 
     /**
@@ -47,10 +47,16 @@ public class OrderCancellationTransactionService {
      */
     @Transactional(rollbackFor = Exception.class)
     public CancelledOrder closeExpiredWaitPay(long orderId, LocalDateTime expiredCutoff) {
-        return cancel(orderId, null, Objects.requireNonNull(expiredCutoff));
+        return cancel(orderId, null, Objects.requireNonNull(expiredCutoff), null);
     }
 
-    private CancelledOrder cancel(long orderId, Long expectedUserId, LocalDateTime expiredCutoff) {
+    @Transactional(rollbackFor = Exception.class)
+    public CancelledOrder closeExpiredFixed(long orderId, LocalDateTime decisionUtc) {
+        return cancel(orderId, null, null, Objects.requireNonNull(decisionUtc));
+    }
+
+    private CancelledOrder cancel(long orderId, Long expectedUserId, LocalDateTime expiredCutoff,
+                                  LocalDateTime decisionUtc) {
         AppointmentOrder order = orderMapper.selectById(orderId);
         if (order == null || Integer.valueOf(1).equals(order.getIsDeleted())) {
             throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
@@ -63,9 +69,14 @@ public class OrderCancellationTransactionService {
                 throw new BusinessException(ErrorCode.INVENTORY_OPERATION_FAILED);
             }
         }
-        int changed = expiredCutoff == null
-                ? orderMapper.cancelWaitPay(orderId, expectedUserId)
-                : orderMapper.closeExpiredWaitPay(orderId, expiredCutoff);
+        int changed;
+        if (decisionUtc != null) {
+            changed = orderMapper.closeExpiredFixed(orderId, decisionUtc);
+        } else if (expiredCutoff != null) {
+            changed = orderMapper.closeExpiredWaitPay(orderId, expiredCutoff);
+        } else {
+            changed = orderMapper.cancelWaitPay(orderId, expectedUserId);
+        }
         if (changed != 1) {
             return CancelledOrder.alreadyHandled(orderId, order.getRouteId(), sessionId);
         }

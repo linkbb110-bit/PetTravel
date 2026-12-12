@@ -185,6 +185,69 @@ class SessionBookingMysqlRedisIntegrationTest {
     }
 
     @Test
+    void persistsFixedUtcPaymentDeadlineOnNewSessionOrder() {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+
+        time.set(BOOKED_AT.plusMillis(995));
+        long id = booking.book(OWNER_ID, firstSessionId, PET_ID).orderId();
+
+        assertThat(jdbc.queryForObject("SELECT payment_deadline_at_utc FROM appointment_order WHERE id = ?",
+                LocalDateTime.class, id)).isEqualTo(LocalDateTime.ofInstant(BOOKED_AT.plus(PAYMENT_TIMEOUT), ZoneOffset.UTC));
+        assertThat(jdbc.queryForObject("SELECT payment_policy FROM appointment_order WHERE id = ?",
+                String.class, id)).isEqualTo("DEMO");
+        assertThat(orders.getById(id).getOrderAmount()).isEqualByComparingTo(SESSION_PRICE);
+        assertSessionStock(firstSessionId, 1, 1);
+        assertLegacyStock(LEGACY_CAPACITY);
+    }
+
+    @Test
+    void capsPaymentAtDepartureWhenCurrentWindowOutlastsPublishedSession() {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        Instant departure = BOOKED_AT.plusSeconds(45);
+        LocalDateTime departureUtc = LocalDateTime.ofInstant(departure, ZoneOffset.UTC);
+        // 该场次可在原较短的支付窗口下发布，现在的两分钟窗口不能推迟实际出发。
+        jdbc.update("""
+                UPDATE route_session SET starts_at = ?, ends_at = ?, booking_deadline_at = ?
+                WHERE id = ?
+                """, departureUtc, departureUtc.plusHours(2), departureUtc.minusSeconds(30), firstSessionId);
+
+        long id = booking.book(OWNER_ID, firstSessionId, PET_ID).orderId();
+
+        assertThat(jdbc.queryForObject("SELECT payment_deadline_at_utc FROM appointment_order WHERE id = ?",
+                LocalDateTime.class, id)).isEqualTo(departureUtc);
+        time.set(departure);
+        assertRejected(ErrorCode.ORDER_STATUS_INVALID, () -> orders.pay(id, OWNER_ID));
+        assertThat(orders.getById(id).getPayTime()).isNull();
+        timeout.cancelTimeoutOrders();
+        timeout.cancelTimeoutOrders();
+
+        assertThat(orders.getById(id).getOrderStatus()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(releaseStates(id)).containsExactly(new ReleaseState(firstSessionId, "SUCCEEDED"));
+        assertSessionStock(firstSessionId, 2, 2);
+        assertLegacyStock(LEGACY_CAPACITY);
+    }
+
+    @Test
+    void honorsStoredLongerWindowWhenChangedConfigurationWouldCloseTheOrder() {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        long id = booking.book(OWNER_ID, firstSessionId, PET_ID).orderId();
+        Instant originalDeadline = BOOKED_AT.plus(Duration.ofMinutes(10));
+        // 模拟由另一实例以十分钟窗口创建、后由当前两分钟配置的实例接手的订单。
+        jdbc.update("UPDATE appointment_order SET payment_deadline_at_utc = ? WHERE id = ?",
+                LocalDateTime.ofInstant(originalDeadline, ZoneOffset.UTC), id);
+        time.set(originalDeadline.minusNanos(1_000));
+
+        timeout.cancelTimeoutOrders();
+
+        assertThat(orders.getById(id).getOrderStatus()).isEqualTo(OrderStatus.WAIT_PAY);
+        assertThat(orders.pay(id, OWNER_ID)).isTrue();
+        assertThat(orders.getById(id).getOrderStatus()).isEqualTo(OrderStatus.PAID);
+        assertThat(releaseStates(id)).isEmpty();
+        assertSessionStock(firstSessionId, 1, 1);
+        assertLegacyStock(LEGACY_CAPACITY);
+    }
+
+    @Test
     void listsAvailableSessionsOnTheLocalDepartureDate() throws Exception {
         LocalDateTime previousDay = LocalDateTime.parse("2035-03-02T15:59:59");
         LocalDateTime localMidnight = LocalDateTime.parse("2035-03-02T16:00:00");
@@ -946,6 +1009,10 @@ class SessionBookingMysqlRedisIntegrationTest {
         assertThat(historical.getSessionStartsAt()).isNull();
         assertThat(historical.getSessionEndsAt()).isNull();
         assertThat(historical.getRouteTitleSnapshot()).isNull();
+        assertThat(jdbc.queryForObject("SELECT payment_deadline_at_utc FROM appointment_order WHERE id = ?",
+                LocalDateTime.class, historicalId)).isNull();
+        assertThat(jdbc.queryForObject("SELECT payment_policy FROM appointment_order WHERE id = ?",
+                String.class, historicalId)).isNull();
 
         assertThat(cancellation.cancel(historicalId, OWNER_ID)).isTrue();
 

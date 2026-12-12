@@ -5,6 +5,7 @@ import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.common.annotation.AdminOnly;
 import com.nfu.pettravel.entity.AppointmentOrder;
 import com.nfu.pettravel.enums.OrderStatus;
+import com.nfu.pettravel.enums.PaymentPolicy;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.service.AppointmentOrderService;
 import com.nfu.pettravel.service.OrderCancellationService;
@@ -87,14 +88,16 @@ public class AppointmentOrderController {
 
     public record OwnedOrder(String id, String petId, String routeId, OrderStatus orderStatus, LocalDateTime createTime,
                              String sessionId, Instant sessionStartsAt, Instant sessionEndsAt,
-                             BigDecimal orderAmount, String currency, String routeTitleSnapshot) {
+                             BigDecimal orderAmount, String currency, String routeTitleSnapshot,
+                             Instant paymentDeadlineAt, PaymentPolicy paymentPolicy) {
         private static OwnedOrder from(AppointmentOrder order) {
             // 历史路线订单没有场次快照，新增字段保留空值，展示不依赖现有路线价格。
             return new OwnedOrder(order.getId().toString(), order.getPetId().toString(),
                     order.getRouteId().toString(), order.getOrderStatus(), order.getCreateTime(),
                     order.getSessionId() == null ? null : order.getSessionId().toString(),
                     toInstant(order.getSessionStartsAt()), toInstant(order.getSessionEndsAt()),
-                    order.getOrderAmount(), order.getCurrency(), order.getRouteTitleSnapshot());
+                    order.getOrderAmount(), order.getCurrency(), order.getRouteTitleSnapshot(),
+                    toInstant(order.getPaymentDeadlineAtUtc()), order.getPaymentPolicy());
         }
 
         private static Instant toInstant(LocalDateTime time) {

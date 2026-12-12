@@ -15,6 +15,11 @@
             <result property="sessionStartsAt" column="session_starts_at" />
             <result property="sessionEndsAt" column="session_ends_at" />
             <result property="routeTitleSnapshot" column="route_title_snapshot" />
+            <result property="paymentDeadlineAtUtc" column="payment_deadline_at_utc" />
+            <result property="paymentPolicy" column="payment_policy"
+                    typeHandler="com.baomidou.mybatisplus.core.handlers.MybatisEnumTypeHandler" />
+            <result property="closeReason" column="close_reason" />
+            <result property="appliedPaymentId" column="applied_payment_id" />
             <result property="orderStatus" column="order_status"
                     typeHandler="com.baomidou.mybatisplus.core.handlers.MybatisEnumTypeHandler" />
             <result property="payTime" column="pay_time" />
@@ -25,7 +30,7 @@
 
     <sql id="Base_Column_List">
         id,user_id,pet_id,route_id,session_id,order_amount,currency,session_starts_at,session_ends_at,
-        route_title_snapshot,order_status,pay_time,
+        route_title_snapshot,payment_deadline_at_utc,payment_policy,close_reason,applied_payment_id,order_status,pay_time,
         create_time,update_time,is_deleted
     </sql>
 
@@ -48,10 +53,12 @@
     <update id="cancelWaitPay">
         UPDATE appointment_order
         SET order_status = 2,
+            close_reason = 'USER_UNPAID',
             update_time = CURRENT_TIMESTAMP
         WHERE id = #{orderId}
           AND order_status = 0
           AND is_deleted = 0
+          AND (payment_policy IS NULL OR payment_policy IN ('DEMO','FREE'))
         <if test="userId != null">
           AND user_id = #{userId}
         </if>
@@ -60,15 +67,25 @@
     <update id="closeExpiredWaitPay">
         UPDATE appointment_order
         SET order_status = 2,
+            close_reason = 'PAYMENT_TIMEOUT',
             update_time = CURRENT_TIMESTAMP
         WHERE id = #{orderId}
           AND order_status = 0
           AND is_deleted = 0
+          AND payment_deadline_at_utc IS NULL
           AND create_time &lt;= #{expiredCutoff}
     </update>
 
-    <select id="lockOwnedOrderStatus" resultType="java.lang.Integer">
-        SELECT order_status
+    <update id="closeExpiredFixed">
+        UPDATE appointment_order
+        SET order_status = 2, close_reason = 'PAYMENT_TIMEOUT', update_time = CURRENT_TIMESTAMP
+        WHERE id = #{orderId} AND order_status = 0 AND is_deleted = 0
+          AND payment_policy IN ('DEMO','FREE')
+          AND payment_deadline_at_utc &lt;= #{decisionUtc}
+    </update>
+
+    <select id="lockOwnedOrder" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List" />
         FROM appointment_order
         WHERE id = #{orderId}
           AND user_id = #{userId}
@@ -85,7 +102,11 @@
           AND user_id = #{userId}
           AND order_status = 0
           AND is_deleted = 0
-          AND create_time &gt; #{expiredCutoff}
+          AND (payment_policy IS NULL OR payment_policy = 'DEMO')
+          AND (
+              payment_deadline_at_utc &gt; #{decisionUtc}
+              OR (payment_deadline_at_utc IS NULL AND create_time &gt; #{expiredCutoff})
+          )
     </update>
 
     <update id="markCompleted">
@@ -102,8 +123,18 @@
         FROM appointment_order
         WHERE order_status = 0
           AND is_deleted = 0
+          AND payment_deadline_at_utc IS NULL
           AND create_time &lt;= #{deadline}
         ORDER BY id
+        LIMIT #{limit}
+    </select>
+
+    <select id="findFixedTimeoutOrderIds" resultType="long">
+        SELECT id FROM appointment_order
+        WHERE order_status = 0 AND is_deleted = 0
+          AND payment_policy IN ('DEMO','FREE')
+          AND payment_deadline_at_utc &lt;= #{decisionUtc}
+        ORDER BY payment_deadline_at_utc, id
         LIMIT #{limit}
     </select>
 </mapper>
