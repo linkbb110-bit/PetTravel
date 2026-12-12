@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 
 @Service
 public class InventoryTaskServiceImpl implements InventoryTaskService {
@@ -94,14 +95,20 @@ public class InventoryTaskServiceImpl implements InventoryTaskService {
 
     @Override
     public void requestSessionReconciliation(long routeId, long sessionId) {
-        LocalDateTime now = LocalDateTime.now();
+        // DATETIME 按秒保存。取整避免 MySQL 向上舍入并推迟应立即可领取的任务。
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         if (taskMapper.resetSessionReconciliation(sessionId, now) == 0
-                && !insertTask(sessionId, routeId, sessionId, InventoryTaskType.SESSION_RECONCILE, null)) {
+                && !insertTask(sessionId, routeId, sessionId, InventoryTaskType.SESSION_RECONCILE, null, now)) {
             taskMapper.resetSessionReconciliation(sessionId, now);
         }
     }
 
     private boolean insertTask(long orderId, long routeId, Long sessionId, InventoryTaskType taskType, String reason) {
+        return insertTask(orderId, routeId, sessionId, taskType, reason, LocalDateTime.now());
+    }
+
+    private boolean insertTask(long orderId, long routeId, Long sessionId, InventoryTaskType taskType,
+                               String reason, LocalDateTime now) {
         InventoryCompensationTask existing = taskMapper.selectOne(
                 new LambdaQueryWrapper<InventoryCompensationTask>()
                         .eq(InventoryCompensationTask::getOrderId, orderId)
@@ -109,7 +116,6 @@ public class InventoryTaskServiceImpl implements InventoryTaskService {
         if (existing != null) {
             return false;
         }
-        LocalDateTime now = LocalDateTime.now();
         InventoryCompensationTask task = new InventoryCompensationTask();
         task.setOrderId(orderId);
         task.setRouteId(routeId);

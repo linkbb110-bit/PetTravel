@@ -12,6 +12,14 @@ const screens = { routes: showRoutes, pets: showPets, orders: showOrders, assist
 const titles = { routes: '探索路线', pets: '我的宠物', orders: '我的订单', assistant: 'AI 出行助手' };
 const orderLabels = ['待支付', '已支付', '已取消', '已完成'];
 const art = ['woods', 'hills', 'lake'];
+const travelTimeZone = 'Asia/Shanghai';
+const travelDateFormatter = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: travelTimeZone, year: 'numeric', month: '2-digit', day: '2-digit'
+});
+const travelTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: travelTimeZone, month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
 const fallbackReasons = {
     NOT_CONFIGURED: '模型尚未配置', TIMEOUT: '模型响应超时', UNAVAILABLE: '模型暂不可用',
     INVALID_RESPONSE: '模型响应无法验证'
@@ -157,31 +165,121 @@ function petPicker(pets) {
         option('', '请选择'), ...pets.map(pet => option(String(pet.id), pet.name)));
 }
 
-async function showBooking(route, session) {
-    const info = node('div', { class: 'booking-info' }, node('strong', { class: 'price' }, price(route.price)),
-        node('p', {}, '选好出游宠物后即可预约。名额以提交时的结果为准。'));
-    const loading = node('p', { role: 'status' }, '正在获取宠物档案…');
-    showDialog(route.title, info, loading);
-    try {
-        const pets = await request('pets', { session });
-        if (!loading.isConnected) return;
-        const eligible = pets.filter(pet => pet.vaccineStatus === 1);
-        if (eligible.length === 0) {
-            loading.replaceWith(empty('需要符合预约条件的宠物',
-                '请在宠物档案中添加宠物并如实填写疫苗状态。',
-                button('前往我的宠物', () => { dialog.close(); go('pets'); }, 'primary')));
-            return;
-        }
-        loading.replaceWith(form([field('出游宠物', petPicker(eligible))], '确认预约', async data => {
-            await request('route/book/' + encodeURIComponent(route.id ?? route.routeId),
-                { method: 'POST', body: { petId: data.petId }, session });
+function travelDate(value) {
+    if (value == null) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const { year, month, day } = Object.fromEntries(
+        travelDateFormatter.formatToParts(date).map(part => [part.type, part.value]));
+    return [year, month, day].join('-');
+}
+
+function travelPeriod(startsAt, endsAt) {
+    return travelTimeFormatter.format(new Date(startsAt)) + ' 至 ' + travelTimeFormatter.format(new Date(endsAt));
+}
+
+function sessionLabel(slot) {
+    return travelPeriod(slot.startsAt, slot.endsAt) + ' · ' + price(slot.price) + ' · 剩余 ' + slot.availableStock;
+}
+
+function showBooking(route, session) {
+    const routeId = encodeURIComponent(route.id ?? route.routeId);
+    const date = input('travelDate', { type: 'date', min: travelDate(Date.now()), value: travelDate(route.startsAt) });
+    const dateField = field('出行日期（北京时间）', date);
+    const availability = node('div', { class: 'form-stack', 'aria-live': 'polite' });
+    const booking = node('div', { class: 'form-stack' }, availability);
+    let activeSearch;
+    let eligiblePets;
+    let preferredSessionId = route.sessionId;
+
+    async function submitBooking(petId, sessionId) {
+        date.disabled = true;
+        try {
+            const endpoint = sessionId ? 'sessions/' + encodeURIComponent(sessionId) + '/book' : 'route/book/' + routeId;
+            await request(endpoint, { method: 'POST', body: { petId }, session });
+            if (!booking.isConnected) return;
             dialog.close();
             go('orders');
             notify('预约已提交，可在我的订单查看。');
-        }));
-    } catch (error) {
-        if (loading.isConnected) loading.replaceWith(node('p', { class: 'form-error', role: 'alert' }, error.message));
+        } finally {
+            date.disabled = false;
+        }
     }
+
+    function renderSessionForm(slots) {
+        if (!slots.length) {
+            availability.replaceChildren(empty('没有可预约的场次', '请尝试选择其他日期。'));
+            return;
+        }
+        const slotById = new Map(slots.map(slot => [slot.sessionId, slot]));
+        const picker = node('select', { name: 'sessionId', required: true, 'aria-label': '出行场次' }, option('', '请选择'),
+            ...slots.map(slot => option(slot.sessionId, sessionLabel(slot), slot.sessionId === preferredSessionId)));
+        const detail = node('p', { class: 'info', hidden: true });
+        function updateDetail() {
+            const selected = slotById.get(picker.value);
+            detail.hidden = !selected;
+            detail.textContent = selected ? sessionLabel(selected) : '';
+        }
+        picker.addEventListener('change', updateDetail);
+        updateDetail();
+        availability.replaceChildren(form([
+            field('出行场次', picker), detail, field('出游宠物', petPicker(eligiblePets))
+        ], '确认预约', ({ petId, sessionId }) => submitBooking(petId, sessionId)));
+    }
+
+    async function refreshAvailability() {
+        // 日期变化或弹窗关闭后，旧请求不能覆盖当前场次，也不能保留旧场次的提交按钮。
+        activeSearch?.abort();
+        if (!date.validity.valid) {
+            availability.replaceChildren(node('p', { class: 'form-error', role: 'alert' }, '请选择今天或之后的日期。'));
+            return;
+        }
+        const search = new AbortController();
+        activeSearch = search;
+        availability.replaceChildren(node('p', { role: 'status' }, '正在查询可预约场次…'));
+        const query = date.value ? '?date=' + encodeURIComponent(date.value) : '';
+        try {
+            const result = await request('route/' + routeId + '/sessions' + query, { session, signal: search.signal });
+            if (search.signal.aborted || !dialog.open || !booking.isConnected) return;
+            if (result.bookingEnabled) {
+                if (!dateField.isConnected) booking.prepend(dateField);
+            } else {
+                dateField.remove();
+                if (!result.legacyBookingEnabled) {
+                    availability.replaceChildren(empty('预约暂停', '请稍后查看开放情况。'));
+                    return;
+                }
+            }
+            if (!eligiblePets) {
+                const pets = await request('pets', { session, signal: search.signal });
+                if (search.signal.aborted || !dialog.open || !booking.isConnected) return;
+                eligiblePets = pets.filter(pet => pet.vaccineStatus === 1);
+            }
+            if (!eligiblePets.length) {
+                availability.replaceChildren(empty('需要符合预约条件的宠物',
+                    '请在宠物档案中添加宠物并如实填写疫苗状态。',
+                    button('前往我的宠物', () => { dialog.close(); go('pets'); }, 'primary')));
+            } else if (result.bookingEnabled) {
+                renderSessionForm(result.sessions);
+            } else {
+                const info = node('div', { class: 'booking-info' }, node('strong', { class: 'price' }, price(route.price)),
+                    node('p', {}, '选好出游宠物后即可预约。名额以提交时的结果为准。'));
+                availability.replaceChildren(info, form([field('出游宠物', petPicker(eligiblePets))],
+                    '确认预约', ({ petId }) => submitBooking(petId)));
+            }
+        } catch (error) {
+            if (search.signal.aborted || !dialog.open || !booking.isConnected) return;
+            availability.replaceChildren(empty('无法加载预约信息', error.message, button('重试', refreshAvailability)));
+        }
+    }
+
+    date.addEventListener('change', () => {
+        preferredSessionId = null;
+        refreshAvailability();
+    });
+    dialog.addEventListener('close', () => activeSearch?.abort(), { once: true });
+    showDialog(route.title, booking);
+    refreshAvailability();
 }
 
 async function showPets(session, signal) {
@@ -274,10 +372,17 @@ async function showOrders(session, signal) {
         for (const order of result.orders) {
             const pending = order.orderStatus === 0;
             const date = order.createTime?.replace('T', ' ').slice(0, 16);
+            const period = order.sessionStartsAt && order.sessionEndsAt
+                ? travelPeriod(order.sessionStartsAt, order.sessionEndsAt) : null;
+            const amount = order.orderAmount == null ? null : (order.currency === 'CNY' ? price(order.orderAmount)
+                : [order.orderAmount, order.currency].filter(Boolean).join(' '));
             list.append(node('article', { class: 'data-row' },
-                node('div', { class: 'row-main' }, node('h3', {}, routeNames.get(order.routeId) || '路线 #' + order.routeId),
+                node('div', { class: 'row-main' }, node('h3', {}, order.routeTitleSnapshot
+                    || routeNames.get(order.routeId) || '路线 #' + order.routeId),
                     node('p', {}, '订单 #' + order.id),
-                    node('p', {}, [petNames.get(order.petId) || '宠物 #' + order.petId, date].filter(Boolean).join(' · '))),
+                    node('p', {}, [petNames.get(order.petId) || '宠物 #' + order.petId, date].filter(Boolean).join(' · ')),
+                    period && node('p', {}, '出行场次（北京时间） ' + period),
+                    amount && node('p', {}, '成交金额 ' + amount)),
                 node('span', { class: 'state ' + (pending ? 'pending' : order.orderStatus === 2 ? '' : 'positive') },
                     orderLabels[order.orderStatus] || '未知状态'),
                 pending && node('div', { class: 'actions' },

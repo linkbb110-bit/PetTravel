@@ -46,4 +46,14 @@ public class OrderPaymentWindow {
     public LocalDateTime expiredCreationCutoff(LocalDateTime decisionTime) {
         return decisionTime.minus(timeout).truncatedTo(ChronoUnit.SECONDS);
     }
+
+    /**
+     * 按现有支付窗口计算新场次最晚预约截止，避免活动开始时新订单仍在等待支付。
+     *
+     * @param startsAt 实际出发时刻
+     * @return 能覆盖完整支付窗口的最晚预约截止
+     */
+    public LocalDateTime latestReservationDeadline(LocalDateTime startsAt) {
+        return startsAt.minus(timeout);
+    }
 }

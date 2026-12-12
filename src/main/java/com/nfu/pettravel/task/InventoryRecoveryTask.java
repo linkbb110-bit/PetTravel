@@ -128,7 +128,7 @@ public class InventoryRecoveryTask {
                 }
             }
         }
-        for (Long sessionId : inventorySessionIds()) {
+        for (Long sessionId : inventorySessionIds(true)) {
             recoverExpiredSessionReservations(sessionId, now);
         }
     }
@@ -164,7 +164,7 @@ public class InventoryRecoveryTask {
                 log.warn("Inventory reconciliation deferred: routeId={}", route.getId(), failure);
             }
         }
-        for (Long sessionId : inventorySessionIds()) {
+        for (Long sessionId : inventorySessionIds(false)) {
             try {
                 sessionReconciliation.reconcile(sessionId);
             } catch (RuntimeException failure) {
@@ -230,11 +230,17 @@ public class InventoryRecoveryTask {
         }
     }
 
-    private List<Long> inventorySessionIds() {
-        return sessionMapper.selectList(Wrappers.<RouteSession>lambdaQuery()
-                        .select(RouteSession::getId)
-                        .eq(RouteSession::getInventoryReady, true)
-                        .or().eq(RouteSession::getStatus, RouteSessionStatus.PUBLISHED))
+    private List<Long> inventorySessionIds(boolean scanExpiredReservations) {
+        var query = Wrappers.<RouteSession>lambdaQuery().select(RouteSession::getId);
+        if (scanExpiredReservations) {
+            // 停售、取消或容量变动也可能留下早先的预留。先清理预留，持久对账任务才能同步容量。
+            query.ne(RouteSession::getStatus, RouteSessionStatus.DRAFT);
+        } else {
+            // 已停售场次也会调整容量。即使持久任务的完成通知跨实例重叠，周期对账仍能恢复。
+            query.eq(RouteSession::getInventoryReady, true)
+                    .or().in(RouteSession::getStatus, RouteSessionStatus.PUBLISHED, RouteSessionStatus.SALES_STOPPED);
+        }
+        return sessionMapper.selectList(query)
                 .stream().map(RouteSession::getId).toList();
     }
 

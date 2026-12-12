@@ -42,7 +42,10 @@ public class AppointmentOrderServiceImpl
     public List<AppointmentOrder> listOwnedOrders(long userId, Long before) {
         return list(new LambdaQueryWrapper<AppointmentOrder>()
                 .select(AppointmentOrder::getId, AppointmentOrder::getPetId, AppointmentOrder::getRouteId,
-                        AppointmentOrder::getOrderStatus, AppointmentOrder::getCreateTime)
+                        AppointmentOrder::getOrderStatus, AppointmentOrder::getCreateTime, AppointmentOrder::getSessionId,
+                        AppointmentOrder::getSessionStartsAt, AppointmentOrder::getSessionEndsAt,
+                        AppointmentOrder::getOrderAmount, AppointmentOrder::getCurrency,
+                        AppointmentOrder::getRouteTitleSnapshot)
                 .eq(AppointmentOrder::getUserId, userId)
                 .eq(AppointmentOrder::getIsDeleted, 0)
                 .lt(before != null, AppointmentOrder::getId, before)

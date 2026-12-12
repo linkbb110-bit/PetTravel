@@ -3,6 +3,7 @@ package com.nfu.pettravel.mapper;
 import com.nfu.pettravel.entity.AppointmentOrder;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -23,6 +24,27 @@ public interface AppointmentOrderMapper extends BaseMapper<AppointmentOrder> {
      * @return 需要保留旧库存恢复能力的订单数
      */
     long countLegacyOpenOrders(@Param("routeId") long routeId);
+
+    /**
+     * 批量统计场次中阻止取消及改期的订单，包含已完成订单。
+     */
+    @Select("""
+            <script>
+            SELECT session_id, COUNT(*) AS active_orders
+            FROM appointment_order
+            WHERE is_deleted = 0 AND order_status IN (0, 1, 3)
+              AND session_id IN
+              <foreach collection="sessionIds" item="sessionId" open="(" separator="," close=")">
+                #{sessionId}
+              </foreach>
+            GROUP BY session_id
+            </script>
+            """)
+    List<SessionOrderCount> countActiveSessionOrders(@Param("sessionIds") List<Long> sessionIds);
+
+    /** 场次和它的有效订单数量。 */
+    record SessionOrderCount(long sessionId, long activeOrders) {
+    }
 
     int cancelWaitPay(@Param("orderId") long orderId, @Param("userId") Long userId);
 

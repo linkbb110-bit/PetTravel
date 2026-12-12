@@ -1,27 +1,41 @@
 package com.nfu.pettravel.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nfu.pettravel.PetTravelApplication;
 import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.entity.AppointmentOrder;
 import com.nfu.pettravel.enums.OrderStatus;
 import com.nfu.pettravel.enums.RouteSessionStatus;
+import com.nfu.pettravel.enums.UserRole;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.inventory.InventoryGateway;
 import com.nfu.pettravel.inventory.SessionInventoryGateway;
 import com.nfu.pettravel.task.InventoryRecoveryTask;
 import com.nfu.pettravel.task.OrderTimeoutTask;
+import com.nfu.pettravel.utils.JwtUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -37,6 +51,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -48,8 +63,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @Testcontainers
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @SpringBootTest(classes = {PetTravelApplication.class, SessionBookingMysqlRedisIntegrationTest.TimeFixture.class},
         properties = {
                 "spring.flyway.enabled=true",
@@ -65,6 +86,12 @@ class SessionBookingMysqlRedisIntegrationTest {
     private static final long OWNER_ID = 12_001L;
     private static final long PET_ID = 12_101L;
     private static final long OTHER_PET_ID = 12_102L;
+    private static final long OUTSIDER_ID = 12_002L;
+    private static final long ADMIN_ID = 12_003L;
+    private static final String ADMIN_ROUTE_SESSIONS = "/api/admin/routes/{routeId}/sessions";
+    private static final String ADMIN_SESSION = "/api/admin/sessions/{sessionId}";
+    private static final String USER_SESSIONS = "/api/route/{routeId}/sessions";
+    private static final String BOOK_SESSION = "/api/sessions/{sessionId}/book";
     private static final int LEGACY_CAPACITY = 11;
     private static final BigDecimal SESSION_PRICE = new BigDecimal("38.50");
     private static final String ROUTE_TITLE = "Forest walk";
@@ -106,6 +133,11 @@ class SessionBookingMysqlRedisIntegrationTest {
     @Autowired private SessionInventoryGateway sessionInventory;
     @Autowired private SessionInventoryReconciliationService sessionReconciliation;
     @Autowired private InventoryReconciliationService legacyReconciliation;
+    @Autowired private JwtUtils jwt;
+    @Autowired private MockMvc mvc;
+    @Autowired private ObjectMapper json;
+    @Autowired private PlatformTransactionManager transactionManager;
+    @Autowired private SessionBookingTransactionService bookingTransactions;
 
     private long routeId;
     private long firstSessionId;
@@ -131,6 +163,351 @@ class SessionBookingMysqlRedisIntegrationTest {
         insertPet(OWNER_ID, PET_ID);
         insertPet(OWNER_ID, OTHER_PET_ID);
         assertThat(legacyReconciliation.reconcile(routeId)).isTrue();
+    }
+
+    @Test
+    void listsAvailableSessionsOnTheLocalDepartureDate() throws Exception {
+        LocalDateTime previousDay = LocalDateTime.parse("2035-03-02T15:59:59");
+        LocalDateTime localMidnight = LocalDateTime.parse("2035-03-02T16:00:00");
+        addSession(firstSessionId, routeId, previousDay, previousDay.plusHours(1), 2);
+        addSession(secondSessionId, routeId, localMidnight, localMidnight.plusHours(1), 3);
+
+        mvc.perform(get(USER_SESSIONS, routeId).param("date", "2035-03-03"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get(USER_SESSIONS, routeId).param("date", "2035-03-03")
+                        .header("Authorization", bearer(OWNER_ID, UserRole.USER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.bookingEnabled").value(true))
+                .andExpect(jsonPath("$.data.legacyBookingEnabled").value(false))
+                .andExpect(jsonPath("$.data.sessions.length()").value(1))
+                .andExpect(jsonPath("$.data.sessions[0].sessionId").value(Long.toString(secondSessionId)))
+                .andExpect(jsonPath("$.data.sessions[0].startsAt").value("2035-03-02T16:00:00Z"))
+                .andExpect(jsonPath("$.data.sessions[0].availableStock").value(3));
+    }
+
+    @Test
+    void createsAndPublishesTwoIndependentSessionsOnlyAsCurrentDatabaseAdmin() throws Exception {
+        String forgedAdminRole = bearer(OWNER_ID, UserRole.ADMIN);
+        mvc.perform(post(ADMIN_ROUTE_SESSIONS, routeId).contentType(MediaType.APPLICATION_JSON)
+                        .content(sessionDefinition(FIRST_START, FIRST_END, 2)))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(ADMIN_ROUTE_SESSIONS, routeId).contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization", forgedAdminRole)
+                        .content(sessionDefinition(FIRST_START, FIRST_END, 2)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(ADMIN_ROUTE_SESSIONS, routeId).header("Authorization", forgedAdminRole))
+                .andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM route_session", Integer.class)).isZero();
+
+        String admin = insertAdmin();
+        long first = createDraft(admin, FIRST_START, FIRST_END, 2);
+        long second = createDraft(admin, FIRST_END, FIRST_END.plusHours(2), 3);
+        assertThat(first).isNotEqualTo(second);
+        mvc.perform(get(USER_SESSIONS, routeId).header("Authorization", bearer(OWNER_ID, UserRole.USER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.sessions.length()").value(0));
+        mvc.perform(post(ADMIN_SESSION + "/publish", first).header("Authorization", forgedAdminRole))
+                .andExpect(status().isForbidden());
+        publish(admin, first);
+        publish(admin, second);
+
+        mvc.perform(get(ADMIN_ROUTE_SESSIONS, routeId).header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2));
+        mvc.perform(get(ADMIN_SESSION, first).header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(RouteSessionStatus.PUBLISHED.getCode()))
+                .andExpect(jsonPath("$.data.activeOrders").value(0))
+                .andExpect(jsonPath("$.data.totalStock").value(2));
+        mvc.perform(get(USER_SESSIONS, routeId).param("date", "2035-03-03")
+                        .header("Authorization", bearer(OWNER_ID, UserRole.USER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.sessions[0].sessionId").value(Long.toString(first)))
+                .andExpect(jsonPath("$.data.sessions[1].sessionId").value(Long.toString(second)));
+        assertSessionStock(first, 2, 2);
+        assertSessionStock(second, 3, 3);
+        assertLegacyStock(LEGACY_CAPACITY);
+    }
+
+    @Test
+    void rejectsBookingAmountOverridesAndOtherUsersPetsWithoutChangingStock() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        insertUser(OUTSIDER_ID);
+        String owner = bearer(OWNER_ID, UserRole.USER);
+        String outsider = bearer(OUTSIDER_ID, UserRole.USER);
+        mvc.perform(post(BOOK_SESSION, firstSessionId).contentType(MediaType.APPLICATION_JSON)
+                        .content(petBody(PET_ID)))
+                .andExpect(status().isUnauthorized());
+        requestBooking(owner, firstSessionId, "{\"petId\":\"" + PET_ID + "\",\"amount\":0.01}")
+                .andExpect(status().isBadRequest());
+        requestBooking(owner, firstSessionId, "{\"petId\":" + PET_ID + ".5}")
+                .andExpect(status().isBadRequest());
+        requestBooking(outsider, firstSessionId, petBody(PET_ID))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PET_NOT_OWNED.getCode()));
+        assertThat(orders.listOwnedOrders(OWNER_ID, null)).isEmpty();
+        assertThat(orders.listOwnedOrders(OUTSIDER_ID, null)).isEmpty();
+        assertSessionStock(firstSessionId, 2, 2);
+
+        requestBooking(owner, firstSessionId, "{\"petId\":" + PET_ID + "}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.orderId").isString())
+                .andExpect(jsonPath("$.data.sessionId").value(Long.toString(firstSessionId)))
+                .andExpect(jsonPath("$.data.amount").value(38.5))
+                .andExpect(jsonPath("$.data.currency").value("CNY"))
+                .andExpect(jsonPath("$.data.orderStatus").value(OrderStatus.WAIT_PAY.getCode()));
+        assertSessionStock(firstSessionId, 1, 1);
+    }
+
+    @Test
+    void preservesOrderSnapshotAndHistoricalNullsAfterSessionPriceAndRouteTitleChanges() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 3);
+        insertUser(OUTSIDER_ID);
+        long historicalId = 15_001L;
+        jdbc.update("""
+                INSERT INTO appointment_order
+                    (id, user_id, pet_id, route_id, order_status, create_time, update_time, is_deleted)
+                VALUES (?, ?, ?, ?, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+                """, historicalId, OWNER_ID, PET_ID, routeId);
+        String owner = bearer(OWNER_ID, UserRole.USER);
+        String admin = insertAdmin();
+        String bookedId = responseData(requestBooking(owner, firstSessionId, petBody(PET_ID))
+                .andExpect(status().isOk()).andReturn()).path("orderId").asText();
+        requestBooking(owner, firstSessionId, petBody(OTHER_PET_ID)).andExpect(status().isOk());
+        assertSessionStock(firstSessionId, 1, 1);
+
+        editSession(admin, firstSessionId, "{\"totalStock\":1}").andExpect(status().isConflict());
+        editSession(admin, firstSessionId, "{\"startsAt\":\"2035-03-03T01:15:00Z\"}")
+                .andExpect(status().isConflict());
+        assertSessionStock(firstSessionId, 1, 1);
+        editSession(admin, firstSessionId, "{\"price\":67.50,\"totalStock\":4}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.price").value(67.5))
+                .andExpect(jsonPath("$.data.availableStock").value(2));
+        jdbc.update("UPDATE camp_route SET title = 'Updated route title' WHERE id = ?", routeId);
+        assertSessionStock(firstSessionId, 2, 2);
+        assertLegacyStock(LEGACY_CAPACITY);
+
+        JsonNode orderPage = responseData(mvc.perform(get("/api/order/mine").header("Authorization", owner))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(orderPage.path("orders").size()).isEqualTo(3);
+        JsonNode current = orderRow(orderPage, bookedId);
+        assertThat(current.path("sessionId").asText()).isEqualTo(Long.toString(firstSessionId));
+        assertThat(current.path("orderAmount").decimalValue()).isEqualByComparingTo(SESSION_PRICE);
+        assertThat(current.path("currency").asText()).isEqualTo("CNY");
+        assertThat(current.path("routeTitleSnapshot").asText()).isEqualTo(ROUTE_TITLE);
+        assertThat(current.path("sessionStartsAt").asText()).isEqualTo(FIRST_START.toInstant(ZoneOffset.UTC).toString());
+        assertThat(current.path("sessionEndsAt").asText()).isEqualTo(FIRST_END.toInstant(ZoneOffset.UTC).toString());
+        JsonNode historical = orderRow(orderPage, Long.toString(historicalId));
+        for (String field : List.of("sessionId", "orderAmount", "currency",
+                "routeTitleSnapshot", "sessionStartsAt", "sessionEndsAt")) {
+            JsonNode value = historical.path(field);
+            assertThat(value.isNull() || value.isMissingNode()).as("Historical %s stays unknown", field).isTrue();
+        }
+        mvc.perform(get("/api/order/mine").header("Authorization", bearer(OUTSIDER_ID, UserRole.USER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.orders.length()").value(0));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"WAIT_PAY", "PAID", "COMPLETED"})
+    void mayStopSalesButCannotCancelOrMoveASessionWithAnEffectiveOrder(OrderStatus orderStatus) throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        String admin = insertAdmin();
+        long orderId = booking.book(OWNER_ID, firstSessionId, PET_ID).orderId();
+        if (orderStatus != OrderStatus.WAIT_PAY) {
+            assertThat(orders.pay(orderId, OWNER_ID)).isTrue();
+        }
+        if (orderStatus == OrderStatus.COMPLETED) {
+            assertThat(orders.complete(orderId)).isTrue();
+        }
+        mvc.perform(post(ADMIN_SESSION + "/stop-sales", firstSessionId).header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(RouteSessionStatus.SALES_STOPPED.getCode()))
+                .andExpect(jsonPath("$.data.activeOrders").value(1));
+        mvc.perform(post(ADMIN_SESSION + "/cancel", firstSessionId).header("Authorization", admin))
+                .andExpect(status().isConflict());
+        editSession(admin, firstSessionId, "{\"endsAt\":\"2035-03-03T03:30:00Z\"}")
+                .andExpect(status().isConflict());
+        assertThat(orders.getById(orderId).getOrderStatus()).isEqualTo(orderStatus);
+        assertThat(releaseStates(orderId)).isEmpty();
+        assertSessionStock(firstSessionId, 1, 1);
+    }
+
+    @Test
+    void letsStoppedSessionOrdersPayOrCancelAndCancelsOnlyTheEmptySession() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 3);
+        addSession(secondSessionId, routeId, FIRST_END, FIRST_END.plusHours(2), 1);
+        String admin = insertAdmin();
+        String owner = bearer(OWNER_ID, UserRole.USER);
+        long payOrder = booking.book(OWNER_ID, firstSessionId, PET_ID).orderId();
+        long cancelOrder = booking.book(OWNER_ID, firstSessionId, OTHER_PET_ID).orderId();
+        mvc.perform(post(ADMIN_SESSION + "/stop-sales", firstSessionId).header("Authorization", admin))
+                .andExpect(status().isOk());
+        requestBooking(owner, firstSessionId, petBody(PET_ID)).andExpect(status().isConflict());
+        mvc.perform(post("/api/order/{orderId}/pay", payOrder).header("Authorization", owner))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/order/{orderId}/cancel", cancelOrder).header("Authorization", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value(true));
+        mvc.perform(post(ADMIN_SESSION + "/cancel", secondSessionId).header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(RouteSessionStatus.CANCELLED.getCode()));
+        requestBooking(owner, secondSessionId, petBody(OTHER_PET_ID)).andExpect(status().isConflict());
+        assertThat(orders.getById(payOrder).getOrderStatus()).isEqualTo(OrderStatus.PAID);
+        assertThat(orders.getById(cancelOrder).getOrderStatus()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(releaseStates(cancelOrder)).containsExactly(new ReleaseState(firstSessionId, "SUCCEEDED"));
+        assertSessionStock(firstSessionId, 2, 2);
+        assertSessionStock(secondSessionId, 1, 1);
+        assertLegacyStock(LEGACY_CAPACITY);
+    }
+
+    @Test
+    void withholdsNewlyPublishedSessionUntilDurableRecoveryInitializesRedis() throws Exception {
+        String admin = insertAdmin();
+        String owner = bearer(OWNER_ID, UserRole.USER);
+        long sessionId = createDraft(admin, FIRST_START, FIRST_END, 2);
+        InventoryGateway gateway = sessionInventory.gateway();
+        String token = gateway.tryAcquireReconciliationLock(sessionId);
+        assertThat(token).isNotNull();
+        try {
+            mvc.perform(post(ADMIN_SESSION + "/publish", sessionId).header("Authorization", admin))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.inventoryReady").value(false));
+            mvc.perform(get(USER_SESSIONS, routeId).header("Authorization", owner))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.sessions.length()").value(0));
+            requestBooking(owner, sessionId, petBody(PET_ID))
+                    .andExpect(status().isServiceUnavailable());
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM inventory_compensation_task
+                    WHERE session_id = ? AND task_type = 'SESSION_RECONCILE' AND task_status = 'PENDING'
+                    """, Integer.class, sessionId)).isEqualTo(1);
+        } finally {
+            gateway.releaseReconciliationLock(sessionId, token);
+        }
+        recovery.retryDurableTasks();
+        mvc.perform(get(USER_SESSIONS, routeId).param("date", "2035-03-03").header("Authorization", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.sessions[0].sessionId").value(Long.toString(sessionId)));
+        assertSessionStock(sessionId, 2, 2);
+    }
+
+    @Test
+    void reconcilesCapacityOfStoppedSessionAfterItsAbandonedReservationExpires() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        long abandonedOrderId = 17_002L;
+        sessionInventory.gateway().reserve(firstSessionId, abandonedOrderId, 1);
+        String pendingKey = "pettravel:session-inventory:{" + firstSessionId + "}:pending-reservations";
+        redis.opsForZSet().add(pendingKey, Long.toString(abandonedOrderId), System.currentTimeMillis() - 1_000);
+        assertSessionStock(firstSessionId, 2, 1);
+
+        String admin = insertAdmin();
+        mvc.perform(post(ADMIN_SESSION + "/stop-sales", firstSessionId).header("Authorization", admin))
+                .andExpect(status().isOk());
+        editSession(admin, firstSessionId, "{\"totalStock\":4}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.inventoryReady").value(false));
+        assertSessionStock(firstSessionId, 4, 1);
+
+        recovery.recoverExpiredReservations();
+        recovery.retryDurableTasks();
+
+        assertThat(redis.opsForZSet().score(pendingKey, Long.toString(abandonedOrderId))).isNull();
+        assertSessionStock(firstSessionId, 4, 4);
+        assertLegacyStock(LEGACY_CAPACITY);
+        mvc.perform(get(ADMIN_SESSION, firstSessionId).header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.inventoryReady").value(true))
+                .andExpect(jsonPath("$.data.status").value(RouteSessionStatus.SALES_STOPPED.getCode()));
+    }
+
+    @Test
+    void periodicallyReconcilesAStoppedSessionEvenIfItsCapacityTaskAlreadyCompleted() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        String admin = insertAdmin();
+        mvc.perform(post(ADMIN_SESSION + "/stop-sales", firstSessionId).header("Authorization", admin))
+                .andExpect(status().isOk());
+        InventoryGateway gateway = sessionInventory.gateway();
+        String lock = gateway.tryAcquireReconciliationLock(firstSessionId);
+        assertThat(lock).isNotNull();
+        try {
+            editSession(admin, firstSessionId, "{\"totalStock\":4}")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.inventoryReady").value(false));
+            // 模拟旧工作实例的完成通知先于本次任务重试落库。
+            assertThat(jdbc.update("""
+                    UPDATE inventory_compensation_task SET task_status = 'SUCCEEDED'
+                    WHERE session_id = ? AND task_type = 'SESSION_RECONCILE'
+                    """, firstSessionId)).isEqualTo(1);
+        } finally {
+            gateway.releaseReconciliationLock(firstSessionId, lock);
+        }
+        assertSessionStock(firstSessionId, 4, 2);
+
+        recovery.reconcileRedisWithMysql();
+
+        assertSessionStock(firstSessionId, 4, 4);
+        assertLegacyStock(LEGACY_CAPACITY);
+    }
+
+    @Test
+    void stopsSalesBeforeAnInFlightBookingCanUseItsReservedSlot() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        String admin = insertAdmin();
+        String owner = bearer(OWNER_ID, UserRole.USER);
+        ExecutorService requester = Executors.newSingleThreadExecutor();
+        TransactionStatus stopTransaction = beginReadCommitted();
+        try {
+            lockSessionForTest(firstSessionId);
+            Future<Integer> bookingStatus = requester.submit(() -> requestBooking(owner, firstSessionId, petBody(PET_ID))
+                    .andReturn().getResponse().getStatus());
+            // 真实 MySQL 会话正在等待场次行锁，此时 Redis 已预扣且数据库还没有订单。
+            awaitWaitingSessionLock();
+            assertSessionStock(firstSessionId, 2, 1);
+            assertThat(bookingStatus.isDone()).isFalse();
+            mvc.perform(post(ADMIN_SESSION + "/stop-sales", firstSessionId).header("Authorization", admin))
+                    .andExpect(status().isOk());
+            transactionManager.commit(stopTransaction);
+
+            assertThat(bookingStatus.get(15, TimeUnit.SECONDS)).isEqualTo(409);
+            assertThat(orders.listOwnedOrders(OWNER_ID, null)).isEmpty();
+            assertSessionStock(firstSessionId, 2, 2);
+            assertLegacyStock(LEGACY_CAPACITY);
+        } finally {
+            endConcurrencyFixture(stopTransaction, requester);
+        }
+    }
+
+    @Test
+    void preservesBookingThatCommitsWhileAdministratorIsWaitingToStopSales() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        String admin = insertAdmin();
+        String owner = bearer(OWNER_ID, UserRole.USER);
+        long orderId = 17_001L;
+        sessionInventory.gateway().reserve(firstSessionId, orderId, 1);
+        ExecutorService requester = Executors.newSingleThreadExecutor();
+        TransactionStatus bookingTransaction = beginReadCommitted();
+        try {
+            bookingTransactions.createBooking(orderId, OWNER_ID, routeId, firstSessionId, PET_ID);
+            Future<Integer> stopStatus = requester.submit(() -> mvc.perform(post(ADMIN_SESSION + "/stop-sales",
+                            firstSessionId).header("Authorization", admin)).andReturn().getResponse().getStatus());
+            // 固定真实预约事务的提交顺序，避免依赖两个测试线程的随机调度。
+            awaitWaitingSessionLock();
+            assertThat(stopStatus.isDone()).isFalse();
+            transactionManager.commit(bookingTransaction);
+
+            assertThat(stopStatus.get(15, TimeUnit.SECONDS)).isEqualTo(200);
+            assertThat(sessionReconciliation.resolveReservation(firstSessionId, orderId)).isTrue();
+            requestBooking(owner, firstSessionId, petBody(OTHER_PET_ID)).andExpect(status().isConflict());
+            mvc.perform(post("/api/order/{orderId}/pay", orderId).header("Authorization", owner))
+                    .andExpect(status().isOk());
+            assertThat(orders.getById(orderId).getOrderStatus()).isEqualTo(OrderStatus.PAID);
+            assertSessionStock(firstSessionId, 1, 1);
+            assertLegacyStock(LEGACY_CAPACITY);
+        } finally {
+            endConcurrencyFixture(bookingTransaction, requester);
+        }
     }
 
     @Test
@@ -410,6 +787,109 @@ class SessionBookingMysqlRedisIntegrationTest {
                     (id, title, price, total_stock, available_stock, version, status, create_time, update_time, is_deleted)
                 VALUES (?, ?, 99.00, ?, ?, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
                 """, id, ROUTE_TITLE, LEGACY_CAPACITY, LEGACY_CAPACITY);
+    }
+
+    private String insertAdmin() {
+        insertUser(ADMIN_ID);
+        jdbc.update("UPDATE sys_user SET role_type = ? WHERE id = ?", UserRole.ADMIN.getCode(), ADMIN_ID);
+        return bearer(ADMIN_ID, UserRole.ADMIN);
+    }
+
+    private String sessionDefinition(LocalDateTime startsAt, LocalDateTime endsAt, int capacity) {
+        return """
+                {"startsAt":"%s","endsAt":"%s","bookingDeadlineAt":"%s","price":38.50,"totalStock":%d}
+                """.formatted(startsAt.toInstant(ZoneOffset.UTC), endsAt.toInstant(ZoneOffset.UTC),
+                        BOOKING_DEADLINE.toInstant(ZoneOffset.UTC), capacity);
+    }
+
+    private long createDraft(String admin, LocalDateTime startsAt, LocalDateTime endsAt, int capacity) throws Exception {
+        MvcResult result = mvc.perform(post(ADMIN_ROUTE_SESSIONS, routeId).header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(sessionDefinition(startsAt, endsAt, capacity)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.sessionId").isString())
+                .andExpect(jsonPath("$.data.status").value(RouteSessionStatus.DRAFT.getCode()))
+                .andExpect(jsonPath("$.data.inventoryReady").value(false))
+                .andReturn();
+        return Long.parseLong(responseData(result).path("sessionId").asText());
+    }
+
+    private void publish(String admin, long sessionId) throws Exception {
+        mvc.perform(post(ADMIN_SESSION + "/publish", sessionId).header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.inventoryReady").value(true));
+    }
+
+    private ResultActions editSession(String admin, long sessionId, String body) throws Exception {
+        return mvc.perform(patch(ADMIN_SESSION, sessionId).header("Authorization", admin)
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    private ResultActions requestBooking(String token, long sessionId, String body) throws Exception {
+        return mvc.perform(post(BOOK_SESSION, sessionId).header("Authorization", token)
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    private String petBody(long petId) {
+        return """
+                {"petId":"%d"}
+                """.formatted(petId);
+    }
+
+    private JsonNode responseData(MvcResult result) throws Exception {
+        JsonNode body = json.readTree(result.getResponse().getContentAsString());
+        assertThat(body.path("code").asInt(-1)).isZero();
+        return body.path("data");
+    }
+
+    private JsonNode orderRow(JsonNode orderPage, String id) {
+        for (JsonNode order : orderPage.path("orders")) {
+            if (id.equals(order.path("id").asText())) {
+                return order;
+            }
+        }
+        throw new AssertionError("Expected owned order missing: " + id);
+    }
+
+    private TransactionStatus beginReadCommitted() {
+        DefaultTransactionDefinition definition = new DefaultTransactionDefinition();
+        definition.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        return transactionManager.getTransaction(definition);
+    }
+
+    private void lockSessionForTest(long sessionId) {
+        assertThat(jdbc.queryForObject("SELECT id FROM route_session WHERE id = ? FOR UPDATE",
+                Long.class, sessionId)).isEqualTo(sessionId);
+    }
+
+    private void awaitWaitingSessionLock() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            boolean queryWaiting = jdbc.queryForList("SHOW FULL PROCESSLIST").stream()
+                    .map(row -> row.get("Info"))
+                    .filter(String.class::isInstance)
+                    .map(query -> query.toString().toLowerCase(Locale.ROOT))
+                    .anyMatch(query -> query.contains("route_session") && query.contains("for update"));
+            if (queryWaiting) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Expected a real MySQL session row-lock wait");
+    }
+
+    private void endConcurrencyFixture(TransactionStatus transaction, ExecutorService requester) throws Exception {
+        try {
+            if (!transaction.isCompleted()) {
+                transactionManager.rollback(transaction);
+            }
+        } finally {
+            requester.shutdownNow();
+            assertThat(requester.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    private String bearer(long id, UserRole tokenRole) {
+        return "Bearer " + jwt.generateToken(id, "session-user-" + id, tokenRole);
     }
 
     private void insertUser(long id) {

@@ -20,7 +20,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static com.nfu.pettravel.service.AppointmentOrderService.OWNED_ORDERS_PAGE_SIZE;
@@ -82,10 +85,20 @@ public class AppointmentOrderController {
 
     public record OrderPage(List<OwnedOrder> orders, String nextBefore) {}
 
-    public record OwnedOrder(String id, String petId, String routeId, OrderStatus orderStatus, LocalDateTime createTime) {
+    public record OwnedOrder(String id, String petId, String routeId, OrderStatus orderStatus, LocalDateTime createTime,
+                             String sessionId, Instant sessionStartsAt, Instant sessionEndsAt,
+                             BigDecimal orderAmount, String currency, String routeTitleSnapshot) {
         private static OwnedOrder from(AppointmentOrder order) {
+            // 历史路线订单没有场次快照，新增字段保留空值，展示不依赖现有路线价格。
             return new OwnedOrder(order.getId().toString(), order.getPetId().toString(),
-                    order.getRouteId().toString(), order.getOrderStatus(), order.getCreateTime());
+                    order.getRouteId().toString(), order.getOrderStatus(), order.getCreateTime(),
+                    order.getSessionId() == null ? null : order.getSessionId().toString(),
+                    toInstant(order.getSessionStartsAt()), toInstant(order.getSessionEndsAt()),
+                    order.getOrderAmount(), order.getCurrency(), order.getRouteTitleSnapshot());
+        }
+
+        private static Instant toInstant(LocalDateTime time) {
+            return time == null ? null : time.toInstant(ZoneOffset.UTC);
         }
     }
 }
