@@ -93,3 +93,197 @@ RED 记录 `pet009c-red.log`、`pet009c-capture-red.log` 和 `pet009c-departure-
 RED 记录 `pet009d-red.log` 与 `pet009d-fact-red.log`，覆盖本人支付查询、运营权限和重放已归档退款事实。重放用例通过真实 MySQL、Redis 人为触发本地库存事务失败，再恢复同一已验证事实并确认网关退款请求仅发送一次。
 
 D 专项通过 58 项，失败、错误及跳过为 0。包括 29 项真实 MySQL/Redis 网关交易用例、24 项 JWT 动态鉴权用例、4 项模拟协议用例及 1 项订单控制器测试。浏览器使用独立 Chrome 会话和隔离容器，走通登录、选场次预约、模拟收银、申请退款、运营审核与实际进度。MySQL 和 Redis 同步恢复一个场次名额，旧路线库存不变。内置浏览器桥接不可用，实际浏览器验收使用已安装的 Chrome 和本地 Playwright。证据为 `pet009d-focus.log`、`pet009d-browser.log` 及桌面和移动截图。
+
+## E · 架构、运维与交付验收
+
+### ER 图
+
+```mermaid
+erDiagram
+    CAMP_ROUTE ||--o{ ROUTE_SESSION : defines
+    CAMP_ROUTE ||--o{ APPOINTMENT_ORDER : books
+    ROUTE_SESSION o|--o{ APPOINTMENT_ORDER : allocates
+    APPOINTMENT_ORDER ||--o{ PAYMENT_ATTEMPT : records
+    PAYMENT_ATTEMPT ||--o{ REFUND_ORDER : reimburses
+    APPOINTMENT_ORDER ||--o{ TRADE_OPERATION : schedules
+    PAYMENT_ATTEMPT o|--o{ TRADE_OPERATION : targets
+    REFUND_ORDER o|--o{ TRADE_OPERATION : targets
+    TRADE_FACT_INBOX o|--o{ TRADE_EXCEPTION : documents
+    APPOINTMENT_ORDER o|--o{ TRADE_EXCEPTION : tracks
+    APPOINTMENT_ORDER ||--o{ INVENTORY_COMPENSATION_TASK : recovers
+    APPOINTMENT_ORDER ||--o{ TRADE_ACTION_AUDIT : audits
+
+    APPOINTMENT_ORDER {
+        bigint id PK
+        bigint route_id
+        bigint session_id
+        decimal order_amount
+        datetime payment_deadline_at_utc
+        bigint applied_payment_id
+        string payment_policy
+    }
+    PAYMENT_ATTEMPT {
+        bigint id PK
+        bigint order_id FK
+        string merchant_payment_no UK
+        bigint amount_minor
+        datetime provider_paid_at_utc
+        string status
+    }
+    REFUND_ORDER {
+        bigint id PK
+        bigint order_id FK
+        bigint payment_id FK
+        string merchant_refund_no UK
+        bigint amount_minor
+        string purpose
+        string status
+        datetime unfrozen_at_utc
+    }
+    TRADE_OPERATION {
+        bigint id PK
+        string operation_key
+        bigint claim_version
+        boolean may_have_been_sent
+        datetime next_attempt_at_utc
+    }
+    TRADE_FACT_INBOX {
+        bigint id PK
+        string source
+        string fact_key
+        string digest
+        string event_status
+        datetime occurred_at_utc
+    }
+```
+
+场次为空的订单沿用路线库存。订单的 `applied_payment_id` 通过复合外键绑定本订单的付款。收件箱按渠道与来源内部事件标识去重，允许先于本地业务匹配提交。审计和库存任务与订单为业务关联，可按订单查历史。 [交易流水 DDL](../src/main/resources/db/migration/V20261213.02__create_payment_and_refund_ledger.sql) · [交易任务与事实 DDL](../src/main/resources/db/migration/V20261213.03__create_trade_inbox_and_operations.sql)
+
+### 订单与支付转换
+
+```mermaid
+stateDiagram-v2
+    state OrderLifecycle {
+        [*] --> WAIT_PAY
+        WAIT_PAY --> PAID: 截止前可信付款或零元确认
+        WAIT_PAY --> CANCELLED: 无继续扣款可能或异常退款完成
+        PAID --> COMPLETED: 管理员核销且履约未冻结
+        PAID --> CANCELLED: 原款退回或零元退订
+    }
+    state PaymentLifecycle {
+        [*] --> CREATE_PENDING
+        CREATE_PENDING --> OPEN: 渠道开启收银
+        CREATE_PENDING --> UNKNOWN: 传输结果不确定
+        CREATE_PENDING --> SUCCEEDED: 可信付款先到
+        CREATE_PENDING --> CLOSED: 渠道确认关闭且无扣款
+        OPEN --> SUCCEEDED: 可信付款
+        OPEN --> UNKNOWN: 关闭结果不确定
+        UNKNOWN --> OPEN: 查单确认仍开放
+        UNKNOWN --> SUCCEEDED: 同号查单或可信回调
+        OPEN --> CLOSED: 渠道确认关闭
+        UNKNOWN --> CLOSED: 渠道确认关闭
+        CLOSED --> SUCCEEDED: 新证据确认实际扣款并进入异常退款
+    }
+```
+
+FREE 账本直接进入成功，第三方字段保持为空。支付流水的迟到成功转入异常退款时，已关单的订单状态保持关闭。退款状态图见 C。
+
+### 交易时序
+
+```mermaid
+sequenceDiagram
+    participant U as 用户或运营
+    participant A as PetTravel API
+    participant M as MySQL
+    participant W as 交易工作线程
+    participant G as 独立模拟网关
+    participant R as Redis
+
+    U->>A: 发起支付或审核退款
+    A->>M: 锁订单并提交原商户号与命令
+    W->>M: 领取租约并持久化发送标记
+    W->>G: 事务外调用
+    alt 应答丢失
+        G-->>W: 结果不确定
+        W->>G: 按原商户号查询结果
+    end
+    G->>A: 发送签名回调
+    A->>A: 校验原始报文、时间窗和签名
+    A->>M: 独立提交原事实和摘要
+    A-->>G: SUCCESS
+    W->>M: 按场次、订单、事实顺序校验并结算
+    opt 应释放对应库存
+        W->>M: 同一事务完成订单、库存和耐久释放任务
+        W->>R: 提交后恢复 Redis
+    end
+    U->>A: 刷新支付或退款状态
+    A-->>U: 返回当前服务端账本
+```
+
+### Java 调用链
+
+1. `OrderPaymentWindow.bookingTime` 从一次 `Clock` 采样计算固定 UTC 截止。不允许首次付款的边界为 `now >= deadline`。渠道扣款时刻单独存储。 [时间规则](../src/main/java/com/nfu/pettravel/service/OrderPaymentWindow.java)
+2. `PaymentService.begin` 先锁本人订单，查询幂等键，再核对状态和金额。事务内创建一笔流水和一项命令。更新失败时数据库回滚，外部还没有收到命令。 [支付服务](../src/main/java/com/nfu/pettravel/payment/PaymentService.java)
+3. `PaymentWorker` 先领取加代次的租约，后执行独立 HTTP。超时发起同号查单。Webhook 与命令结果都归档到 `TradeFactIngress.persist`，这个事务独立提交。 [工作线程](../src/main/java/com/nfu/pettravel/payment/PaymentWorker.java) · [收件箱](../src/main/java/com/nfu/pettravel/payment/TradeFactIngress.java)
+4. `RefundService.review` 与 `AppointmentOrderServiceImpl.complete` 共用订单行锁。审核先赢时写入冻结，核销先赢时不能再批准退款。 `RefundWorker` 对未知应答保留原退款号。 [退款审核](../src/main/java/com/nfu/pettravel/payment/RefundService.java) · [核销入口](../src/main/java/com/nfu/pettravel/service/impl/AppointmentOrderServiceImpl.java)
+5. `RefundLedger.apply` 核对可信退款的金额、原支付号和关联订单。结算成功后，同一 MySQL 事务写入状态、原归属库存与释放任务。 `OrderCancellationService` 提交后恢复 Redis，失败时由既有恢复任务续跑。 [结算代码](../src/main/java/com/nfu/pettravel/payment/RefundLedger.java) · [提交后释放](../src/main/java/com/nfu/pettravel/service/OrderCancellationService.java)
+
+### 本地启动与验收范围
+
+使用 JDK 17、Docker Desktop 和本地 Node.js。日常入口和隔离交易环境见 [本地交易演示](pet-009-local.md)。CI 门禁读取 Surefire XML，对真实迁移和库存、交易测试设定最低执行数，并拒绝失败、错误或跳过。 [测试门禁](../scripts/verify-surefire.py) · [CI 配置](../.github/workflows/backend-ci.yml)
+
+### 修改文件分组
+
+| 范围 | 主要文件 |
+| --- | --- |
+| 时间与数据 | `OrderPaymentWindow.java`、`AppointmentOrder.java`、`AppointmentOrderMapper.xml`、`V20261213.01–.04` 四份迁移 |
+| 网关与交易记录 | `PaymentGateway.java`、`SimulatorPaymentGateway.java`、`payment-simulator.cjs`、`PaymentService.java`、`PaymentWorker.java`、`TradeJobQueue.java`、`TradeFactIngress.java` |
+| 退款及库存联动 | `RefundService.java`、`RefundWorker.java`、`RefundLedger.java`、`FreePaymentService.java`、`OrderCancellationService.java`、`OrderCancellationTransactionService.java`、`AppointmentOrderServiceImpl.java` |
+| API 和网页 | `TradePaymentController.java`、`TradeRefundController.java`、`TradeAdminController.java`、`TradeAdminService.java`、`TradeAudit.java`、`travel/app.js`、`trade.js`、`trade-admin.js` |
+| 测试与工程 | `GatewayPaymentMysqlRedisIntegrationTest.java`、`RouteSessionMysqlMigrationTest.java`、`SimulatorPaymentGatewayTest.java`、`verify-surefire.py`、本报告与本地演示指南 |
+
+从设计基线 `35a9a48` 核对本地全部变更可运行 `git diff --name-status 35a9a48..HEAD`。
+
+### 最终运行证据
+
+| 验证 | 结果 | 证据 |
+| --- | --- | --- |
+| Java 17 `mvnw.cmd -o -B -ntp clean test` | 352 项通过，0 失败、0 错误、0 跳过 | `pet009e-full.log`、`pet009e-surefire` |
+| 历史用例逐项对照 | PET-008 的 306 项和 C 的 349 项按类名及用例名保留 | `pet009e-original-evidence.txt`、`pet009e-c-evidence.txt` |
+| 容器门禁 | 110 项实际执行，包括 99 项 MySQL/Redis 集成和 11 项 MySQL 迁移。旧库存 4、支付截止和关单 26、场次 40、交易 29 | `pet009e-container-gate.txt` |
+| 用户及运营浏览器 | Chrome 完成登录、场次预约、模拟付款、退款申请、审核和结果查询。桌面及 390 像素移动视口采证 | `pet009d-browser.log`、`pet009-user-refund.png`、`pet009-admin-refund.png`、`pet009-user-mobile.png` |
+| JVM 强制退出与恢复 | 渠道退款已成功，本地未收到成功事实且未释放库存时终止隔离 JVM。重启后同一原退款流水结算成功，MySQL 和 Redis 仅恢复一个场次名额，旧路线库存不变 | `pet009e-crash.log` |
+
+浏览器和 JVM 实验使用 D 打包的应用，SHA-256 为 `2dc8ec22fe20e02d347f9f6184c9d6b66faa9dfad82784a0ce867fd7d3334a42`。E 的改动集中在验证门禁与文档，最终全量测试从 E 的工作树运行。
+
+### 遗留风险
+
+- 已接入进程独立的本地模拟网关。真实渠道的签名、关单、退款、证据查询及支付时间精度需要按各自协议验收。
+- 模拟器的 JSON 账本由单一进程持有。已有网关流水时要保全渠道配置、状态文件和已写入的交易表。生产切换涉及写入版本隔离和备份。
+- 已确认扣款与退款证据发生冲突时，保留人工复核与冻结状态。运营入口可以重新核对符合条件的既有任务，人工资金认定仍需可信渠道材料。
+- 缺少可信出发时间的旧路线单继续显示历史记录。普通预出发退款和已确认零元退订需要明确的时间证据。
+- MySQL 8.4 隔离迁移通过。当前 Flyway 在日志中提示 MySQL 8.4 超出其声明验证范围，生产环境仍需预检与升级演练。
+
+### 本地提交
+
+| 阶段 | 提交 |
+| --- | --- |
+| 场次模式隔离演练 | `7a11b95` |
+| 技术设计及 D1–D5 | `35a9a48` |
+| A · 固定截止、交易领域迁移 | `315dec5` |
+| B · 模拟网关、Webhook 与查单 | `9e5dfdb` |
+| C · 退款、补偿、零元确认 | `5982398` |
+| D · 用户端与运营工作流 | `5792f1e` |
+
+### 专项复习题
+
+1. 固定截止应存 `Instant` 对应的 UTC 时刻还是本地显示时间，为什么。
+2. 等于截止时首次付款应失败。MySQL 的条件更新要怎样表达这条边界。
+3. 为什么支付发起、实际扣款和 Webhook 接收是三个时刻。
+4. 为什么关闭支付交易需要确凿的渠道证据，单次查单返回 `NOT_FOUND` 有什么含义。
+5. 为什么应先提交支付命令再调用网关，同一商户流水号如何帮助宕机恢复。
+6. 为什么要在收件箱事务独立提交后才返回 ACK，重复事件和同标识异文怎样分别处理。
+7. 为什么退款审核与核销都要竞争同一个订单锁，哪一个赢会分别发生什么。
+8. 场次锁、订单锁和事实锁依次获取如何防止库存恢复路径与预约死锁。
+9. 为什么 Redis 恢复只能在 MySQL 提交后执行，失败时由哪张表接管。
+10. 为什么未知、失败、已退款要分别建模，管理员重试为什么只重排既有命令与可信事实。

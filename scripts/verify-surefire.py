@@ -6,10 +6,11 @@ from xml.etree import ElementTree
 
 
 REQUIRED_CONTAINER_SUITES = {
-    "com.nfu.pettravel.migration.RouteSessionMysqlMigrationTest": 6,
+    "com.nfu.pettravel.migration.RouteSessionMysqlMigrationTest": 11,
     "com.nfu.pettravel.service.ExternalRedisMysqlInventoryIntegrationTest": 4,
-    "com.nfu.pettravel.service.OrderPaymentDeadlineMysqlRedisIntegrationTest": 22,
-    "com.nfu.pettravel.service.SessionBookingMysqlRedisIntegrationTest": 36,
+    "com.nfu.pettravel.service.OrderPaymentDeadlineMysqlRedisIntegrationTest": 26,
+    "com.nfu.pettravel.service.SessionBookingMysqlRedisIntegrationTest": 40,
+    "com.nfu.pettravel.service.GatewayPaymentMysqlRedisIntegrationTest": 29,
 }
 
 

@@ -49,6 +49,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
 
 应用启动后打开 [PetTravel 网页](http://127.0.0.1:18080/travel/index.html) 或 [接口调试页](http://127.0.0.1:18080/doc.html)。在第二个 PowerShell 窗口用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-local.ps1` 创建并检验演示数据。完整步骤见 [本地开发指南](docs/development.md)。
 
+场次、模拟支付、退款和交易管理可按 [PET-009 本地交易演示](docs/pet-009-local.md) 在隔离环境体验。完整验证见 [PET-009 交付记录](docs/pet-009-delivery.md)。
+
 ## 手动连接自备依赖
 
 要求：JDK 17、MySQL 8.x、Redis 7.x、Maven（可使用仓库自带的 `mvnw.cmd`）。涉及 OSS 上传时需要有效的 OSS 配置。
