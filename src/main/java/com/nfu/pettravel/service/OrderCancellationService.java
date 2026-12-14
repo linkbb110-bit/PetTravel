@@ -1,7 +1,11 @@
 package com.nfu.pettravel.service;
 
 import com.nfu.pettravel.cache.RouteCacheService;
+import com.nfu.pettravel.entity.AppointmentOrder;
+import com.nfu.pettravel.enums.PaymentPolicy;
 import com.nfu.pettravel.inventory.InventoryGateway;
+import com.nfu.pettravel.mapper.AppointmentOrderMapper;
+import com.nfu.pettravel.payment.PaymentService;
 import com.nfu.pettravel.service.impl.OrderCancellationTransactionService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -18,22 +22,38 @@ public class OrderCancellationService {
     private final InventoryTaskService inventoryTaskService;
     private final SessionInventoryReconciliationService sessionReconciliation;
     private final RouteCacheService routeCacheService;
+    private final AppointmentOrderMapper orderMapper;
+    private final PaymentService paymentService;
 
     public OrderCancellationService(
             OrderCancellationTransactionService transactionService,
             InventoryGateway inventoryGateway,
             InventoryTaskService inventoryTaskService,
             SessionInventoryReconciliationService sessionReconciliation,
-            RouteCacheService routeCacheService) {
+            RouteCacheService routeCacheService,
+            AppointmentOrderMapper orderMapper,
+            PaymentService paymentService) {
         this.transactionService = transactionService;
         this.inventoryGateway = inventoryGateway;
         this.inventoryTaskService = inventoryTaskService;
         this.sessionReconciliation = sessionReconciliation;
         this.routeCacheService = routeCacheService;
+        this.orderMapper = orderMapper;
+        this.paymentService = paymentService;
     }
 
     public boolean cancel(long orderId, Long expectedUserId) {
+        AppointmentOrder order = orderMapper.selectById(orderId);
+        if (order != null && order.getPaymentPolicy() == PaymentPolicy.GATEWAY) {
+            // 保持旧接口布尔值表示已完成关单。提交关单意图期间不能告知用户已释放。
+            paymentService.requestClose(orderId, expectedUserId, false);
+            return false;
+        }
         return releaseAfterCommit(transactionService.cancelWaitPay(orderId, expectedUserId));
+    }
+
+    public boolean closeGateway(long orderId, String reason) {
+        return releaseAfterCommit(transactionService.closeGateway(orderId, reason));
     }
 
     /**

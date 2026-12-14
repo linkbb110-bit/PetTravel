@@ -69,6 +69,11 @@ public class OrderPaymentWindow {
         return LocalDateTime.now(clock);
     }
 
+    /** 旧支付时间字段沿用应用时区，实际渠道付款事实继续以 UTC 保存。 */
+    public LocalDateTime legacyLocalTime(LocalDateTime utc) {
+        return LocalDateTime.ofInstant(utc.toInstant(ZoneOffset.UTC), clock.getZone());
+    }
+
     /**
      * 先减去完整的支付窗口，再截断到创建时间列的秒精度。
      * 创建时间为整秒，因此截断不会改变大于或小于等于的比较结果。

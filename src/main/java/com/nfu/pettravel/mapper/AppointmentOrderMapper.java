@@ -61,6 +61,10 @@ public interface AppointmentOrderMapper extends BaseMapper<AppointmentOrder> {
     /** 对具有固定 UTC 截止的订单重新校验截止及状态。 */
     int closeExpiredFixed(@Param("orderId") long orderId, @Param("decisionUtc") LocalDateTime decisionUtc);
 
+    /** 仅在持久化关单证据充分并且没有扣款事实时终止网关订单。 */
+    int closeGatewayIfConfirmed(@Param("orderId") long orderId, @Param("reason") String reason,
+                                @Param("operationKey") String operationKey);
+
     /**
      * 锁定本人未被删除的订单，供付款事务在取得锁后取时并判断重试。
      *

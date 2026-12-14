@@ -185,6 +185,22 @@ class SessionBookingMysqlRedisIntegrationTest {
     }
 
     @Test
+    void rejectsGatewayCheckoutForAnOrderCreatedInDemoMode() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        long orderId = booking.book(OWNER_ID, firstSessionId, PET_ID).orderId();
+
+        mvc.perform(post("/api/orders/{orderId}/payments", orderId)
+                        .header("Authorization", bearer(OWNER_ID, UserRole.USER))
+                        .header("Idempotency-Key", "demo-checkout-key")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isConflict());
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_attempt WHERE order_id = ?",
+                Integer.class, orderId)).isZero();
+        assertThat(orders.getById(orderId).getOrderStatus()).isEqualTo(OrderStatus.WAIT_PAY);
+    }
+
+    @Test
     void persistsFixedUtcPaymentDeadlineOnNewSessionOrder() {
         addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
 

@@ -84,6 +84,42 @@
           AND payment_deadline_at_utc &lt;= #{decisionUtc}
     </update>
 
+    <update id="closeGatewayIfConfirmed">
+        UPDATE appointment_order o
+        SET o.order_status = 2, o.close_reason = #{reason}, o.update_time = CURRENT_TIMESTAMP
+        WHERE o.id = #{orderId} AND o.order_status = 0 AND o.is_deleted = 0
+          AND o.payment_policy = 'GATEWAY' AND o.applied_payment_id IS NULL
+          AND EXISTS (
+              SELECT 1 FROM trade_operation t
+              WHERE t.order_id = o.id AND t.operation_type = 'CLOSE'
+                AND t.operation_key = #{operationKey} AND t.status = 'SUCCEEDED'
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM payment_attempt p
+              WHERE p.order_id = o.id AND p.status NOT IN ('CLOSED', 'FAILED')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM trade_exception x
+              WHERE x.order_id = o.id AND x.status != 'RESOLVED'
+                AND x.exception_type IN (
+                    'PAYMENT_FACT_MISMATCH', 'PAYMENT_CAPTURE_MISSING_EVIDENCE',
+                    'CONFLICTING_CAPTURE_TIME', 'PAYMENT_OPEN_MISSING_PROVIDER_ID'
+                )
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM trade_fact_inbox f JOIN payment_attempt p
+                ON p.merchant_payment_no = f.merchant_payment_no
+                AND p.provider_account = f.provider_account AND p.channel = f.channel
+              WHERE p.order_id = o.id AND (
+                  (f.event_type = 'PAYMENT' AND f.event_status = 'SUCCEEDED' AND f.status != 'SUCCEEDED')
+                  OR EXISTS (
+                      SELECT 1 FROM trade_exception x
+                      WHERE x.fact_id = f.id AND x.status != 'RESOLVED'
+                  )
+              )
+          )
+    </update>
+
     <select id="lockOwnedOrder" resultMap="BaseResultMap">
         SELECT <include refid="Base_Column_List" />
         FROM appointment_order

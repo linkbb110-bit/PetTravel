@@ -10,6 +10,7 @@ import com.nfu.pettravel.mapper.RouteSessionMapper;
 import com.nfu.pettravel.service.CancelledOrder;
 import com.nfu.pettravel.service.InventoryTaskService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -55,20 +56,26 @@ public class OrderCancellationTransactionService {
         return cancel(orderId, null, null, Objects.requireNonNull(decisionUtc));
     }
 
+    /**
+     * 网关调用及证据落库已完成。事务内重新判定可关单，再按预订归属恢复名额。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public CancelledOrder closeGateway(long orderId, String reason) {
+        String operationKey = switch (reason) {
+            case "PAYMENT_TIMEOUT" -> "CLOSE_TIMEOUT:" + orderId;
+            case "USER_UNPAID" -> "CLOSE_USER:" + orderId;
+            default -> throw new IllegalArgumentException("无效的网关关单原因");
+        };
+        AppointmentOrder order = requireOrder(orderId);
+        lockSessionInventory(order);
+        int changed = orderMapper.closeGatewayIfConfirmed(orderId, reason, operationKey);
+        return releaseStock(order, changed);
+    }
+
     private CancelledOrder cancel(long orderId, Long expectedUserId, LocalDateTime expiredCutoff,
                                   LocalDateTime decisionUtc) {
-        AppointmentOrder order = orderMapper.selectById(orderId);
-        if (order == null || Integer.valueOf(1).equals(order.getIsDeleted())) {
-            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
-        }
-        Long sessionId = order.getSessionId();
-        if (sessionId != null) {
-            // 与场次预约和预扣恢复采用同一顺序，先锁场次再更新订单。
-            RouteSession session = sessionMapper.lockForInventory(sessionId);
-            if (session == null || !Objects.equals(session.getRouteId(), order.getRouteId())) {
-                throw new BusinessException(ErrorCode.INVENTORY_OPERATION_FAILED);
-            }
-        }
+        AppointmentOrder order = requireOrder(orderId);
+        lockSessionInventory(order);
         int changed;
         if (decisionUtc != null) {
             changed = orderMapper.closeExpiredFixed(orderId, decisionUtc);
@@ -77,6 +84,31 @@ public class OrderCancellationTransactionService {
         } else {
             changed = orderMapper.cancelWaitPay(orderId, expectedUserId);
         }
+        return releaseStock(order, changed);
+    }
+
+    private AppointmentOrder requireOrder(long orderId) {
+        AppointmentOrder order = orderMapper.selectById(orderId);
+        if (order == null || Integer.valueOf(1).equals(order.getIsDeleted())) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+        }
+        return order;
+    }
+
+    private void lockSessionInventory(AppointmentOrder order) {
+        Long sessionId = order.getSessionId();
+        if (sessionId != null) {
+            // 与预约和预扣恢复的顺序一致，先持有场次锁，再争抢订单转换。
+            RouteSession session = sessionMapper.lockForInventory(sessionId);
+            if (session == null || !Objects.equals(session.getRouteId(), order.getRouteId())) {
+                throw new BusinessException(ErrorCode.INVENTORY_OPERATION_FAILED);
+            }
+        }
+    }
+
+    private CancelledOrder releaseStock(AppointmentOrder order, int changed) {
+        long orderId = order.getId();
+        Long sessionId = order.getSessionId();
         if (changed != 1) {
             return CancelledOrder.alreadyHandled(orderId, order.getRouteId(), sessionId);
         }
