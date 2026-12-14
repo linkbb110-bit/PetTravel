@@ -76,6 +76,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
 
 新建开发库先导入基础结构，再让 Flyway 执行后续迁移。**对已有数据库进行升级前**，先备份并执行只读 [数据库预检查](src/main/resources/db/predeploy/PRECHECK_V20260822.sql)，不要直接导入基础结构覆盖现有表。
 
+模型验收的选型、费用和离线结果见 [PET-AI-006 接入报告](docs/pet-ai-006-delivery.md)，隔离启动及显式授权流程见 [真实模型验收手册](docs/pet-ai-006-runbook.md)。
+
 ## 测试与构建
 
 ```powershell
