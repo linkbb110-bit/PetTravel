@@ -9,8 +9,10 @@ import com.nfu.pettravel.mapper.CampRouteMapper;
 import com.nfu.pettravel.mapper.RouteSessionMapper;
 import com.nfu.pettravel.service.CancelledOrder;
 import com.nfu.pettravel.service.InventoryTaskService;
+import com.nfu.pettravel.service.OrderPaymentWindow;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -22,16 +24,19 @@ public class OrderCancellationTransactionService {
     private final CampRouteMapper routeMapper;
     private final RouteSessionMapper sessionMapper;
     private final InventoryTaskService inventoryTaskService;
+    private final OrderPaymentWindow clock;
 
     public OrderCancellationTransactionService(
             AppointmentOrderMapper orderMapper,
             CampRouteMapper routeMapper,
             RouteSessionMapper sessionMapper,
-            InventoryTaskService inventoryTaskService) {
+            InventoryTaskService inventoryTaskService,
+            OrderPaymentWindow clock) {
         this.orderMapper = orderMapper;
         this.routeMapper = routeMapper;
         this.sessionMapper = sessionMapper;
         this.inventoryTaskService = inventoryTaskService;
+        this.clock = clock;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -69,6 +74,30 @@ public class OrderCancellationTransactionService {
         AppointmentOrder order = requireOrder(orderId);
         lockSessionInventory(order);
         int changed = orderMapper.closeGatewayIfConfirmed(orderId, reason, operationKey);
+        return releaseStock(order, changed);
+    }
+
+    /** 需要结算并恢复库存的交易先锁定场次，再进入订单及退款的锁范围。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void lockTradeInventory(long orderId) {
+        lockSessionInventory(requireOrder(orderId));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public CancelledOrder closeAfterRefund(long orderId, long refundId) {
+        AppointmentOrder order = requireOrder(orderId);
+        // 收件结算已经按场次 → 订单的顺序持有锁。退款流水与库存恢复必须一起提交。
+        return releaseStock(order, orderMapper.closeAfterRefund(orderId, refundId, clock.sample().utcSecond()));
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public CancelledOrder cancelPaidFree(long orderId, long userId) {
+        AppointmentOrder order = requireOrder(orderId);
+        lockSessionInventory(order);
+        if (orderMapper.lockOwnedOrder(orderId, userId) == null) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+        }
+        int changed = orderMapper.cancelPaidFree(orderId, userId, clock.sample().utcSecond());
         return releaseStock(order, changed);
     }
 

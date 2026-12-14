@@ -16,6 +16,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
@@ -79,8 +80,11 @@ public class AppointmentOrderServiceImpl
     }
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public boolean complete(long orderId) {
-        if (getBaseMapper().markCompleted(orderId) != 1) {
+        AppointmentOrderMapper mapper = getBaseMapper();
+        // 显式取锁后再读取冻结状态。等待锁期间，退款审核可能已经提交。
+        if (mapper.lockForCompletion(orderId) == null || mapper.markCompleted(orderId) != 1) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
         }
         return true;

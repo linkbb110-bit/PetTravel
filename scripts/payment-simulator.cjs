@@ -62,16 +62,29 @@ function loopbackCallback(value) {
 function readState() {
     try {
         const persisted = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-        if (persisted.version !== 1 || persisted.account !== account
+        if (![1, 2].includes(persisted.version) || persisted.account !== account
             || !persisted.payments || !persisted.refunds || !persisted.callbacks) {
             throw new Error('模拟渠道的状态文件与账户不匹配');
+        }
+        if (persisted.version === 1) {
+            // 旧版只有重复退回时才记录 FAILED。以后这种结果不能作为解冻证据。
+            for (const event of Object.values(persisted.refunds)) {
+                if (event.eventStatus === 'FAILED') {
+                    delete persisted.callbacks[event.eventId];
+                    const identity = crypto.createHash('sha256').update(event.eventId).digest('hex');
+                    event.eventId = 'already-refunded-' + identity;
+                    event.eventStatus = 'ALREADY_REFUNDED';
+                    enqueue(persisted, event);
+                }
+            }
+            persisted.version = 2;
         }
         return persisted;
     } catch (error) {
         if (error.code !== 'ENOENT') {
             throw error;
         }
-        return { version: 1, account, payments: {}, refunds: {}, callbacks: {} };
+        return { version: 2, account, payments: {}, refunds: {}, callbacks: {} };
     }
 }
 
@@ -197,7 +210,7 @@ function capture(paymentNo) {
     });
 }
 
-function transactRefund(operation, command) {
+function transactRefund(operation, command, rejected) {
     const key = 'refund:' + command.merchantRefundNo;
     const currentRefund = state.refunds[key];
     if (currentRefund) {
@@ -214,8 +227,15 @@ function transactRefund(operation, command) {
     }
     assertSameCommand(payment.result, paymentCommand(command));
     return commit(updated => {
-        const accepted = !payment.refundedBy;
-        const refund = observation('REFUND', accepted ? 'SUCCEEDED' : 'FAILED', command, {
+        // 明确拒绝和原交易已经退回是两种不同证据，不能以后一种结果解除履约冻结。
+        let status = 'SUCCEEDED';
+        if (payment.refundedBy) {
+            status = 'ALREADY_REFUNDED';
+        } else if (rejected) {
+            status = 'FAILED';
+        }
+        const accepted = status === 'SUCCEEDED';
+        const refund = observation('REFUND', status, command, {
             providerPaymentNo: payment.result.providerPaymentNo,
             providerRefundNo: accepted ? crypto.randomUUID() : null,
         });
@@ -268,7 +288,8 @@ function takeFault(operation) {
 function installFault(command) {
     if (!command || ![...OPERATIONS.values(), 'CALLBACK'].includes(command.operation)
         || !(command.mode === 'DELAY' || command.mode === 'DROP'
-            || command.mode === 'DUPLICATE' && command.operation === 'CALLBACK')
+            || command.mode === 'DUPLICATE' && command.operation === 'CALLBACK'
+            || command.mode === 'REJECT' && command.operation === 'REFUND_CREATE')
         || command.delayMs != null && (!Number.isInteger(command.delayMs) || command.delayMs < 0
             || command.delayMs > 30_000)) {
         throw new HttpError(400, '模拟故障配置无效');
@@ -326,11 +347,11 @@ async function handle(request, response) {
         jsonResponse(response, 200, { accepted: true });
         return;
     }
-    // 故障注入在状态落盘以后生效，应用必须通过查单恢复结果。
+    const fault = takeFault(operation);
     const result = operation.startsWith('PAYMENT')
         ? transactPayment(operation, paymentCommand(body))
-        : transactRefund(operation, refundCommand(body));
-    const fault = takeFault(operation);
+        : transactRefund(operation, refundCommand(body), fault?.mode === 'REJECT');
+    // 丢失和延迟只影响应答，应用必须通过查单恢复已经落盘的结果。
     if (fault?.mode === 'DROP') {
         request.socket.destroy();
         return;

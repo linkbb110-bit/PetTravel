@@ -302,6 +302,30 @@ class RouteSessionMysqlMigrationTest {
         assertThat(rowCount("appointment_order")).isEqualTo(5);
     }
 
+    @Test
+    void shouldAddRefundUnfreezeAuditWithoutChangingExistingTradeRows() {
+        cutoverFlyway(TRADE_SCHEMA_VERSION, false).migrate();
+        seedLegacyOrders();
+        insertPaymentAttempt(40L, "SUCCEEDED");
+        insertRefundOrder(50L, 2000L);
+        List<Map<String, Object>> paid = jdbc.queryForList("SELECT * FROM payment_attempt ORDER BY id");
+        List<Map<String, Object>> before = jdbc.queryForList("""
+                SELECT id, payment_id, amount_minor, status, provider_refunded_at_utc FROM refund_order ORDER BY id
+                """);
+
+        cutoverFlyway("20261213.04", false).migrate();
+        assertThat(jdbc.queryForList("SELECT * FROM payment_attempt ORDER BY id")).isEqualTo(paid);
+        assertThat(jdbc.queryForList("""
+                SELECT id, payment_id, amount_minor, status, provider_refunded_at_utc FROM refund_order ORDER BY id
+                """)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT unfrozen_at_utc FROM refund_order WHERE id = 50", LocalDateTime.class))
+                .isNull();
+        assertThat(rowCount("trade_action_audit")).isZero();
+        assertThatThrownBy(() -> jdbc.update("""
+                UPDATE refund_order SET unfrozen_at_utc = '2026-12-14 01:00:00' WHERE id = 50
+                """)).hasMessageContaining("chk_refund_unfreeze_status");
+    }
+
     private Flyway flyway(String target) {
         return Flyway.configure()
                 .dataSource(dataSource)

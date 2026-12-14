@@ -88,6 +88,20 @@ public interface AppointmentOrderMapper extends BaseMapper<AppointmentOrder> {
                  @Param("expiredCutoff") LocalDateTime expiredCutoff,
                  @Param("decisionUtc") LocalDateTime decisionUtc, @Param("paidAt") LocalDateTime paidAt);
 
+    /** 锁定待履约订单，确保退款审核与履约用同一行锁串行。 */
+    @Select("SELECT id FROM appointment_order WHERE id = #{orderId} AND is_deleted = 0 FOR UPDATE")
+    Long lockForCompletion(@Param("orderId") long orderId);
+
+    int confirmFree(@Param("orderId") long orderId, @Param("userId") long userId,
+                    @Param("paymentId") long paymentId, @Param("decisionUtc") LocalDateTime decisionUtc,
+                    @Param("paidAt") LocalDateTime paidAt);
+
+    int cancelPaidFree(@Param("orderId") long orderId, @Param("userId") long userId,
+                       @Param("decisionUtc") LocalDateTime decisionUtc);
+
+    int closeAfterRefund(@Param("orderId") long orderId, @Param("refundId") long refundId,
+                         @Param("decisionUtc") LocalDateTime decisionUtc);
+
     int markCompleted(@Param("orderId") long orderId);
 
     List<Long> findTimeoutOrderIds(@Param("deadline") LocalDateTime deadline, @Param("limit") int limit);

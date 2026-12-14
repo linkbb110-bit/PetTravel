@@ -27,7 +27,8 @@ class TradeJobQueue {
     static final String CREATE = "PAYMENT_CREATE";
     static final String QUERY = "PAYMENT_QUERY";
     static final String CLOSE = "CLOSE";
-    private static final List<String> PAYMENT_OPERATIONS = List.of(CREATE, QUERY, CLOSE);
+    static final String REFUND_CREATE = "REFUND_CREATE";
+    private static final List<String> TRADE_OPERATIONS = List.of(CREATE, QUERY, CLOSE, REFUND_CREATE);
     private static final int BATCH_SIZE = 20;
     private static final int LEASE_SECONDS = 30;
 
@@ -42,9 +43,19 @@ class TradeJobQueue {
     }
 
     void enqueue(long orderId, Long paymentId, String type, String key, LocalDateTime now, LocalDateTime due) {
+        enqueue(orderId, paymentId, null, type, key, now, due);
+    }
+
+    void enqueueRefund(long orderId, long paymentId, long refundId, LocalDateTime now) {
+        enqueue(orderId, paymentId, refundId, REFUND_CREATE, "REFUND:" + refundId, now, now);
+    }
+
+    private void enqueue(long orderId, Long paymentId, Long refundId, String type, String key,
+                         LocalDateTime now, LocalDateTime due) {
         TradeOperation operation = new TradeOperation();
         operation.setOrderId(orderId);
         operation.setPaymentId(paymentId);
+        operation.setRefundId(refundId);
         operation.setOperationType(type);
         operation.setOperationKey(key);
         operation.setGeneration(0);
@@ -61,7 +72,7 @@ class TradeJobQueue {
     List<Long> dueOperations(LocalDateTime now) {
         return operations.selectList(Wrappers.<TradeOperation>lambdaQuery()
                 .select(TradeOperation::getId)
-                .in(TradeOperation::getOperationType, PAYMENT_OPERATIONS)
+                .in(TradeOperation::getOperationType, TRADE_OPERATIONS)
                 .and(due -> due
                         .eq(TradeOperation::getStatus, TradeOperationStatus.PENDING)
                         .le(TradeOperation::getNextAttemptAtUtc, now)
@@ -128,6 +139,17 @@ class TradeJobQueue {
                     last_error_code = ?, lease_until_utc = NULL
                 WHERE id = ? AND status = 'PROCESSING' AND claim_version = ?
                 """, status.name(), retries, due, now, errorCode, job.getId(), job.getClaimVersion()) == 1;
+    }
+
+    void requireClaimedFact(TradeFact fact) {
+        boolean current = !jdbc.queryForList("""
+                SELECT id FROM trade_fact_inbox
+                WHERE id = ? AND status = 'PROCESSING' AND claim_version = ?
+                FOR UPDATE
+                """, Long.class, fact.getId(), fact.getClaimVersion()).isEmpty();
+        if (!current) {
+            throw new IllegalStateException("交易事实领取代次已变化");
+        }
     }
 
     boolean finishFact(TradeFact fact, TradeFactStatus status, int retries, LocalDateTime due,

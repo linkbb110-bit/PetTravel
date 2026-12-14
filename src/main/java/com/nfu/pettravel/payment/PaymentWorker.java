@@ -37,16 +37,19 @@ public class PaymentWorker {
     private final PaymentService service;
     private final TradeJobQueue queue;
     private final PaymentLedger ledger;
+    private final RefundWorker refunds;
     private final TradeFactIngress ingress;
     private final OrderCancellationService cancellations;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<PaymentGateway> gateways;
 
-    PaymentWorker(PaymentService service, TradeJobQueue queue, PaymentLedger ledger, TradeFactIngress ingress,
-                  OrderCancellationService cancellations, JdbcTemplate jdbc, ObjectProvider<PaymentGateway> gateways) {
+    PaymentWorker(PaymentService service, TradeJobQueue queue, PaymentLedger ledger, RefundWorker refunds,
+                  TradeFactIngress ingress, OrderCancellationService cancellations, JdbcTemplate jdbc,
+                  ObjectProvider<PaymentGateway> gateways) {
         this.service = service;
         this.queue = queue;
         this.ledger = ledger;
+        this.refunds = refunds;
         this.ingress = ingress;
         this.cancellations = cancellations;
         this.jdbc = jdbc;
@@ -66,6 +69,8 @@ public class PaymentWorker {
         for (long id : queue.dueFacts(service.now())) {
             processFact(id);
         }
+        refunds.enqueueExceptionRefunds();
+        refunds.reviewDepartedRefunds();
         if (gateway != null) {
             finishConfirmedClosures();
         }
@@ -95,6 +100,10 @@ public class PaymentWorker {
         if (job == null) {
             return;
         }
+        if (TradeJobQueue.REFUND_CREATE.equals(job.getOperationType())) {
+            refunds.process(job, gateway);
+            return;
+        }
         PaymentLedger.Dispatch dispatch = null;
         try {
             dispatch = ledger.prepare(job);
@@ -102,6 +111,7 @@ public class PaymentWorker {
                 case DONE -> complete(job);
                 case CLOSE_CONFIRMED -> complete(job, 0);
                 case CAPTURE_HELD -> ledger.terminalOperation(job, job.getRetryCount(), "CLOSE_CAPTURE_REQUIRES_REVIEW");
+                case REFUND_PENDING -> retryOperation(job, "CLOSE_AWAITS_REFUND");
                 case CLOSE -> {
                     if (job.getRetryCount() >= MAX_RETRIES) {
                         ledger.terminalOperation(job, job.getRetryCount(), "CLOSE_FACT_REVIEW_REQUIRED");
@@ -197,6 +207,10 @@ public class PaymentWorker {
     private void processFact(long id) {
         TradeFact fact = queue.claimFact(id, service.now());
         if (fact == null) {
+            return;
+        }
+        if (RefundWorker.handles(fact)) {
+            refunds.processFact(fact);
             return;
         }
         try {

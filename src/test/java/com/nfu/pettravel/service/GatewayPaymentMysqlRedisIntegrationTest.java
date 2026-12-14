@@ -4,13 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nfu.pettravel.PetTravelApplication;
 import com.nfu.pettravel.enums.OrderStatus;
+import com.nfu.pettravel.enums.RouteSessionStatus;
 import com.nfu.pettravel.enums.UserRole;
+import com.nfu.pettravel.inventory.InventoryGateway;
 import com.nfu.pettravel.inventory.SessionInventoryGateway;
 import com.nfu.pettravel.payment.PaymentWorker;
 import com.nfu.pettravel.payment.TradeFactIngress;
 import com.nfu.pettravel.payment.gateway.PaymentGateway;
 import com.nfu.pettravel.payment.gateway.PaymentGateway.Observation;
 import com.nfu.pettravel.payment.gateway.PaymentGateway.PaymentCommand;
+import com.nfu.pettravel.payment.gateway.PaymentGateway.RefundCommand;
+import com.nfu.pettravel.task.InventoryRecoveryTask;
 import com.nfu.pettravel.utils.JwtUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,6 +57,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.AdditionalMatchers.aryEq;
@@ -137,6 +142,7 @@ class GatewayPaymentMysqlRedisIntegrationTest {
     @Autowired private SessionInventoryReconciliationService sessionReconciliation;
     @Autowired private InventoryReconciliationService routeReconciliation;
     @Autowired private StringRedisTemplate redis;
+    @Autowired private InventoryRecoveryTask inventoryRecovery;
     @MockitoBean private PaymentGateway gateway;
     @MockitoSpyBean private TradeFactIngress ingress;
 
@@ -146,6 +152,7 @@ class GatewayPaymentMysqlRedisIntegrationTest {
     void prepare() {
         clock.set(BOOKED);
         routeId = ROUTE_IDS.incrementAndGet();
+        jdbc.update("DELETE FROM trade_action_audit");
         jdbc.update("DELETE FROM trade_exception");
         jdbc.update("DELETE FROM trade_fact_inbox");
         jdbc.update("DELETE FROM trade_operation");
@@ -353,6 +360,64 @@ class GatewayPaymentMysqlRedisIntegrationTest {
     }
 
     @Test
+    void ownerCanRequestExactlyOneFullRefundFromTheAppliedPayment() throws Exception {
+        long order = newOrder();
+        String merchant = open(order);
+        String payload = "{\"test\":\"payment-before-refund\"}";
+        stubWebhook(payload, receipt("payment-before-refund", "SUCCEEDED", command(order, merchant), BOOKED));
+        postWebhook(payload).andExpect(status().isOk());
+        worker.runOnce();
+        assertOrder(order, OrderStatus.PAID);
+
+        String endpoint = "/api/orders/{orderId}/refunds";
+        String reason = "{\"reasonCode\":\"CHANGE_OF_PLAN\"}";
+        mvc.perform(post(endpoint, order).header("Authorization", bearer(OTHER))
+                .header("Idempotency-Key", "refund-owner-01").contentType(MediaType.APPLICATION_JSON).content(reason))
+                .andExpect(status().isNotFound());
+        mvc.perform(post(endpoint, order).header("Authorization", bearer(OWNER))
+                .header("Idempotency-Key", "refund-tamper-01").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reasonCode\":\"CHANGE_OF_PLAN\",\"amountMinor\":3851}"))
+                .andExpect(status().isBadRequest());
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post(endpoint, order).header("Authorization", bearer(OWNER))
+                    .header("Idempotency-Key", "refund-owner-01")
+                    .contentType(MediaType.APPLICATION_JSON).content(reason))
+                    .andExpect(status().isOk());
+        }
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM refund_order r JOIN appointment_order o ON r.payment_id = o.applied_payment_id
+                WHERE r.order_id = ? AND r.amount_minor = ? AND r.status = 'REQUESTED'
+                """, Long.class, order, AMOUNT_MINOR)).isOne();
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void freeConfirmationUsesItsOwnLedgerAndPaidCancellationRestoresStockOnce() throws Exception {
+        jdbc.update("UPDATE route_session SET price = 0 WHERE id = ?", routeId);
+        long order = newOrder();
+        String endpoint = "/api/orders/{orderId}/free-confirm";
+        mvc.perform(post(endpoint, order).header("Authorization", bearer(OTHER))).andExpect(status().isNotFound());
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post(endpoint, order).header("Authorization", bearer(OWNER))).andExpect(status().isOk());
+        }
+        assertOrder(order, OrderStatus.PAID);
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM payment_attempt p JOIN appointment_order o ON p.id = o.applied_payment_id
+                WHERE p.order_id = ? AND p.amount_minor = 0 AND p.channel = 'FREE' AND p.status = 'SUCCEEDED'
+                  AND p.provider_account IS NULL AND p.provider_payment_no IS NULL AND p.provider_paid_at_utc IS NULL
+                """, Long.class, order)).isOne();
+        org.mockito.Mockito.verifyNoInteractions(gateway);
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post("/api/order/{orderId}/cancel", order).header("Authorization", bearer(OWNER)))
+                    .andExpect(status().isOk());
+        }
+        assertOrder(order, OrderStatus.CANCELLED);
+        assertThat(countReleaseTasks(order)).isOne();
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+    @Test
     void verifiedUnsupportedEventRemainsInInboxForTriage() throws Exception {
         String body = "{\"test\":\"unknown-event-version\"}";
         Observation unsupported = new Observation("incompatible-event", ACCOUNT, "UNSUPPORTED", "UNSUPPORTED",
@@ -517,6 +582,482 @@ class GatewayPaymentMysqlRedisIntegrationTest {
         assertOrder(order, OrderStatus.CANCELLED);
         assertThat(countAttempts(order)).isZero();
         assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+
+    @Test
+    void refundApprovalAndFulfillmentAreMutuallyExclusive() throws Exception {
+        long order = newOrder();
+        confirmCaptureForRefundTest(order);
+        String refund = requestOrderRefundForTest(order, "review-race-01");
+        String reviewPath = "/api/admin/refunds/{refundNo}/review";
+
+        String staleAdmin = "Bearer " + jwt.generateToken(OTHER, "gateway-owner-" + OTHER, UserRole.ADMIN);
+        mvc.perform(post(reviewPath, refund).header("Authorization", staleAdmin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isForbidden());
+        jdbc.update("UPDATE sys_user SET role_type = ? WHERE id = ?", UserRole.ADMIN.getCode(), OTHER);
+        String operator = bearer(OTHER);
+
+        ExecutorService requests = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<Integer> approval = requests.submit(() -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                return mvc.perform(post(reviewPath, refund).header("Authorization", operator)
+                                .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                        .andReturn().getResponse().getStatus();
+            });
+            Future<Integer> completion = requests.submit(() -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                return mvc.perform(post("/api/order/{orderId}/complete", order).header("Authorization", operator))
+                        .andReturn().getResponse().getStatus();
+            });
+            start.countDown();
+            int approvalStatus = approval.get(15, TimeUnit.SECONDS);
+            int completionStatus = completion.get(15, TimeUnit.SECONDS);
+            assertThat(List.of(approvalStatus, completionStatus)).containsExactlyInAnyOrder(200, 409);
+            if (approvalStatus == 200) {
+                assertOrder(order, OrderStatus.PAID);
+                assertThat(refundStatusForTest(refund)).isEqualTo("APPROVED");
+                mvc.perform(post("/api/order/{orderId}/complete", order).header("Authorization", operator))
+                        .andExpect(status().isConflict());
+            } else {
+                assertOrder(order, OrderStatus.COMPLETED);
+                assertThat(refundStatusForTest(refund)).isIn("REQUESTED", "REJECTED");
+            }
+        } finally {
+            requests.shutdownNow();
+            assertThat(requests.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void confirmedRefundRecoversRedisOnceWithoutReopeningStoppedSession() throws Exception {
+        long order = newOrder();
+        confirmCaptureForRefundTest(order);
+        String refund = approveOrderRefundForTest(order, "release-retry-01");
+        stubSuccessfulRefundForTest("confirmed-stopped-session");
+        jdbc.update("UPDATE route_session SET status = ? WHERE id = ?", RouteSessionStatus.SALES_STOPPED.getCode(), routeId);
+
+        InventoryGateway stock = sessionInventory.gateway();
+        String token = stock.tryAcquireReconciliationLock(routeId);
+        assertThat(token).isNotNull();
+        try {
+            runUntilOrderStatus(order, OrderStatus.CANCELLED);
+            assertThat(refundStatusForTest(refund)).isEqualTo("SUCCEEDED");
+            assertThat(releaseTaskStatusForTest(order)).isEqualTo("PENDING");
+            assertThat(jdbc.queryForObject("SELECT available_stock FROM route_session WHERE id = ?",
+                    Integer.class, routeId)).isEqualTo(SESSION_CAPACITY);
+            assertThat(stock.getStock(routeId)).isEqualTo(SESSION_CAPACITY - 1L);
+        } finally {
+            stock.releaseReconciliationLock(routeId, token);
+        }
+
+        jdbc.update("""
+                UPDATE inventory_compensation_task SET next_retry_time = '2000-01-01 00:00:00'
+                WHERE order_id = ? AND task_type = 'ORDER_RELEASE'
+                """, order);
+        inventoryRecovery.retryDurableTasks();
+        inventoryRecovery.retryDurableTasks();
+        worker.runOnce();
+
+        assertThat(releaseTaskStatusForTest(order)).isEqualTo("SUCCEEDED");
+        assertThat(countReleaseTasks(order)).isOne();
+        assertThat(jdbc.queryForObject("SELECT status FROM route_session WHERE id = ?", Integer.class, routeId))
+                .isEqualTo(RouteSessionStatus.SALES_STOPPED.getCode());
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void retainedGatewayRefundIsReappliedAfterLocalStockTransactionRollsBack() throws Exception {
+        long order = newOrder();
+        confirmCaptureForRefundTest(order);
+        String refund = approveOrderRefundForTest(order, "rollback-stock-01");
+        stubSuccessfulRefundForTest("persisted-before-stock-failure");
+        // 构造 MySQL 库存恢复条件失败，检查已提交的外部事实未随本地事务回滚。
+        jdbc.update("UPDATE route_session SET available_stock = total_stock WHERE id = ?", routeId);
+        runTradeUntilForTest(() -> jdbc.queryForObject("""
+                SELECT COUNT(*) FROM trade_fact_inbox WHERE fact_key = ? AND retry_count > 0
+                """, Long.class, "persisted-before-stock-failure") == 1L);
+        assertOrder(order, OrderStatus.PAID);
+        assertThat(refundStatusForTest(refund)).isIn("APPROVED", "SUBMITTED", "UNKNOWN");
+        assertThat(countReleaseTasks(order)).isZero();
+        assertThat(sessionInventory.gateway().getStock(routeId)).isEqualTo(SESSION_CAPACITY - 1L);
+
+        jdbc.update("UPDATE route_session SET available_stock = total_stock - 1 WHERE id = ?", routeId);
+        runUntilOrderStatus(order, OrderStatus.CANCELLED);
+
+        assertThat(refundStatusForTest(refund)).isEqualTo("SUCCEEDED");
+        assertThat(countFacts("persisted-before-stock-failure")).isOne();
+        assertThat(countReleaseTasks(order)).isOne();
+        verify(gateway, times(1)).requestRefund(any());
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void lateCaptureRefundKeepsStockUntilSuccessfulAndClosesExactlyOnce() throws Exception {
+        long order = newOrder();
+        String payment = open(order);
+        Instant cutoff = BOOKED.plus(WINDOW);
+        clock.set(cutoff);
+        doThrow(new PaymentGateway.Unavailable("synthetic close timeout")).when(gateway).closePayment(any());
+        doThrow(new PaymentGateway.Unavailable("synthetic refund timeout")).when(gateway).requestRefund(any());
+        String body = "{\"test\":\"refund-late-capture\"}";
+        stubWebhook(body, receipt("captured-at-cutoff-refund", "SUCCEEDED", command(order, payment), cutoff));
+        postWebhook(body).andExpect(status().isOk()).andExpect(content().string("SUCCESS"));
+        runTradeUntilForTest(() -> jdbc.queryForObject("""
+                SELECT COUNT(*) FROM refund_order WHERE order_id = ? AND status = 'UNKNOWN'
+                """, Long.class, order) == 1L);
+
+        assertOrder(order, OrderStatus.WAIT_PAY);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+
+        doAnswer(call -> refundReceiptForTest("late-refund-recovered-by-query", "SUCCEEDED",
+                call.getArgument(0), clock.instant())).when(gateway).queryRefund(any());
+        runUntilOrderStatus(order, OrderStatus.CANCELLED);
+        postWebhook(body).andExpect(status().isOk()).andExpect(content().string("SUCCESS"));
+        worker.runOnce();
+
+        assertExceptionRefundForTest(order, payment);
+        assertThat(countFacts("captured-at-cutoff-refund")).isOne();
+        assertThat(countReleaseTasks(order)).isOne();
+        verify(gateway, times(1)).requestRefund(any());
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void captureAfterClosureRefundDoesNotRestoreASecondPlace() throws Exception {
+        long order = newOrder();
+        String payment = open(order);
+        doAnswer(call -> receipt("closed-before-extra-capture", "CLOSED", call.getArgument(0), null))
+                .when(gateway).closePayment(any());
+        mvc.perform(post("/api/order/{orderId}/cancel", order).header("Authorization", bearer(OWNER)))
+                .andExpect(status().isOk());
+        runUntilOrderStatus(order, OrderStatus.CANCELLED);
+        assertThat(countReleaseTasks(order)).isOne();
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+
+        stubSuccessfulRefundForTest("closed-order-refund");
+        String body = "{\"test\":\"captured-after-local-closure-refund\"}";
+        stubWebhook(body, receipt("capture-after-close-for-refund", "SUCCEEDED", command(order, payment), clock.instant()));
+        postWebhook(body).andExpect(status().isOk());
+        runTradeUntilForTest(() -> hasSuccessfulExceptionRefundForTest(order));
+
+        assertExceptionRefundForTest(order, payment);
+        assertOrder(order, OrderStatus.CANCELLED);
+        assertThat(countReleaseTasks(order)).isOne();
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void extraCaptureRefundPreservesThePreviouslyPaidOrderAndStock() throws Exception {
+        long order = newOrder();
+        String oldPayment = open(order);
+        String closed = "{\"test\":\"previous-attempt-closed\"}";
+        stubWebhook(closed, receipt("previous-attempt-confirmed-closed", "CLOSED", command(order, oldPayment), null));
+        postWebhook(closed).andExpect(status().isOk());
+        worker.runOnce();
+        assertThat(attemptStatus(oldPayment)).isEqualTo("CLOSED");
+
+        doAnswer(call -> receipt("retry-created", "OPEN", call.getArgument(0), null))
+                .when(gateway).createPayment(any());
+        String validPayment = start(order, "retry-after-verified-close");
+        worker.runOnce();
+        assertThat(attemptStatus(validPayment)).isEqualTo("OPEN");
+        String validCapture = "{\"test\":\"current-capture\"}";
+        stubWebhook(validCapture, receipt("current-payment-captured", "SUCCEEDED",
+                command(order, validPayment), clock.instant()));
+        postWebhook(validCapture).andExpect(status().isOk());
+        worker.runOnce();
+        assertOrder(order, OrderStatus.PAID);
+
+        stubSuccessfulRefundForTest("extra-capture-refunded");
+        String extraCapture = "{\"test\":\"extra-capture\"}";
+        stubWebhook(extraCapture, receipt("prior-payment-also-captured", "SUCCEEDED",
+                command(order, oldPayment), clock.instant()));
+        postWebhook(extraCapture).andExpect(status().isOk());
+        runTradeUntilForTest(() -> hasSuccessfulExceptionRefundForTest(order));
+
+        assertExceptionRefundForTest(order, oldPayment);
+        assertThat(jdbc.queryForObject("""
+                SELECT p.merchant_payment_no FROM appointment_order o JOIN payment_attempt p ON p.id = o.applied_payment_id
+                WHERE o.id = ?
+                """, String.class, order)).isEqualTo(validPayment);
+        assertOrder(order, OrderStatus.PAID);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void signedRefundWithInvalidCommercialIdentityCannotReleaseStock() throws Exception {
+        long order = newOrder();
+        String payment = confirmCaptureForRefundTest(order);
+        String refund = approveOrderRefundForTest(order, "invalid-identity-01");
+        doThrow(new PaymentGateway.Unavailable("synthetic unconfirmed refund")).when(gateway).requestRefund(any());
+        worker.runOnce();
+        String body = "{\"test\":\"invalid-refund-identity\"}";
+        stubWebhook(body, new Observation("invalid-refund-commercial-data", ACCOUNT, "REFUND", "SUCCEEDED",
+                order, payment, "another-provider-payment", refund, "untrusted-refund-link",
+                AMOUNT_MINOR - 1, "CNY", clock.instant()));
+        postWebhook(body).andExpect(status().isOk()).andExpect(content().string("SUCCESS"));
+        postWebhook(body).andExpect(status().isOk()).andExpect(content().string("SUCCESS"));
+        worker.runOnce();
+
+        assertThat(countFacts("invalid-refund-commercial-data")).isOne();
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM trade_exception x JOIN trade_fact_inbox f ON f.id = x.fact_id
+                WHERE f.fact_key = ? AND x.status = 'MANUAL_REVIEW'
+                """, Long.class, "invalid-refund-commercial-data")).isPositive();
+        assertThat(refundStatusForTest(refund)).isIn("APPROVED", "SUBMITTED", "UNKNOWN");
+        assertOrder(order, OrderStatus.PAID);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void repeatedVerifiedRefundAndOutOfOrderFailureKeepSingleRelease() throws Exception {
+        long order = newOrder();
+        String payment = confirmCaptureForRefundTest(order);
+        String refund = approveOrderRefundForTest(order, "stale-refund-01");
+        doThrow(new PaymentGateway.Unavailable("synthetic lost submission reply")).when(gateway).requestRefund(any());
+        worker.runOnce();
+
+        RefundCommand original = new RefundCommand(refund, payment, order, AMOUNT_MINOR, "CNY");
+        String paidBack = "{\"test\":\"verified-refund-complete\"}";
+        stubWebhook(paidBack, refundReceiptForTest("verified-refund-complete", "SUCCEEDED", original, clock.instant()));
+        postWebhook(paidBack).andExpect(status().isOk()).andExpect(content().string("SUCCESS"));
+        postWebhook(paidBack).andExpect(status().isOk()).andExpect(content().string("SUCCESS"));
+        runUntilOrderStatus(order, OrderStatus.CANCELLED);
+
+        String stale = "{\"test\":\"old-refund-failure\"}";
+        stubWebhook(stale, new Observation("old-refund-failure", ACCOUNT, "REFUND", "FAILED", order,
+                payment, "sim-" + payment, refund, null, AMOUNT_MINOR, "CNY", BOOKED.plusSeconds(1)));
+        postWebhook(stale).andExpect(status().isOk());
+        worker.runOnce();
+
+        assertThat(countFacts("verified-refund-complete")).isOne();
+        assertThat(countFacts("old-refund-failure")).isOne();
+        assertOrder(order, OrderStatus.CANCELLED);
+        assertThat(refundStatusForTest(refund)).isEqualTo("SUCCEEDED");
+        assertThat(jdbc.queryForObject("SELECT provider_refund_no FROM refund_order WHERE merchant_refund_no = ?",
+                String.class, refund)).isEqualTo("sim-" + refund);
+        assertThat(countReleaseTasks(order)).isOne();
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void onlyConfirmedFailureCanBeUnfrozenByTheCurrentAdministrator() throws Exception {
+        long order = newOrder();
+        String payment = confirmCaptureForRefundTest(order);
+        String refund = approveOrderRefundForTest(order, "manual-unfreeze-01");
+        String terminal = "/api/admin/refunds/{refundNo}/unfreeze";
+        String operator = bearer(OTHER);
+        doThrow(new PaymentGateway.Unavailable("synthetic lost refund reply")).when(gateway).requestRefund(any());
+        worker.runOnce();
+
+        assertThat(refundStatusForTest(refund)).isEqualTo("UNKNOWN");
+        mvc.perform(post(terminal, refund).header("Authorization", operator)).andExpect(status().isConflict());
+        mvc.perform(post("/api/order/{orderId}/complete", order).header("Authorization", operator))
+                .andExpect(status().isConflict());
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+
+        String body = "{\"test\":\"confirmed-no-refund\"}";
+        stubWebhook(body, new Observation("confirmed-no-refund", ACCOUNT, "REFUND", "FAILED", order,
+                payment, "sim-" + payment, refund, null, AMOUNT_MINOR, "CNY", clock.instant()));
+        postWebhook(body).andExpect(status().isOk());
+        worker.runOnce();
+        assertThat(refundStatusForTest(refund)).isEqualTo("FAILED");
+        mvc.perform(post("/api/order/{orderId}/complete", order).header("Authorization", operator))
+                .andExpect(status().isConflict());
+        mvc.perform(post(terminal, refund).header("Authorization", bearer(OWNER))).andExpect(status().isForbidden());
+        mvc.perform(post(terminal, refund).header("Authorization", operator)).andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM trade_action_audit
+                WHERE action_code = 'REFUND_UNFREEZE' AND actor_id = ? AND order_id = ?
+                """, Long.class, OTHER, order)).isOne();
+        mvc.perform(post("/api/order/{orderId}/complete", order).header("Authorization", operator))
+                .andExpect(status().isOk());
+        assertOrder(order, OrderStatus.COMPLETED);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void fundedRouteOrderWithoutDepartureEvidenceCannotRequestOrdinaryRefund() throws Exception {
+        long order = routeId + 200_000L;
+        jdbc.update("UPDATE camp_route SET available_stock = available_stock - 1 WHERE id = ?", routeId);
+        assertThat(routeReconciliation.reconcile(routeId)).isTrue();
+        jdbc.update("""
+                INSERT INTO appointment_order (id, user_id, pet_id, route_id, order_amount, currency, payment_policy,
+                    payment_deadline_at_utc, order_status, create_time, update_time, is_deleted)
+                VALUES (?, ?, ?, ?, 38.50, 'CNY', 'GATEWAY', '2035-06-01 01:02:00', 0,
+                    '2035-06-01 01:00:00', '2035-06-01 01:00:00', 0)
+                """, order, OWNER, PET, routeId);
+        confirmCaptureForRefundTest(order);
+
+        mvc.perform(post("/api/orders/{orderId}/refunds", order).header("Authorization", bearer(OWNER))
+                        .header("Idempotency-Key", "legacy-funding-01").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"CHANGE_OF_PLAN\"}"))
+                .andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM refund_order WHERE order_id = ?", Long.class, order))
+                .isZero();
+        assertOrder(order, OrderStatus.PAID);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY - 1);
+    }
+
+    private String confirmCaptureForRefundTest(long order) throws Exception {
+        String payment = open(order);
+        String body = "{\"test\":\"captured-for-refund\"}";
+        stubWebhook(body, receipt("captured-for-refund", "SUCCEEDED", command(order, payment), BOOKED));
+        postWebhook(body).andExpect(status().isOk());
+        worker.runOnce();
+        assertOrder(order, OrderStatus.PAID);
+        clock.set(BOOKED.plusSeconds(1));
+        return payment;
+    }
+
+    private String requestOrderRefundForTest(long order, String key) throws Exception {
+        JsonNode result = json.readTree(mvc.perform(post("/api/orders/{orderId}/refunds", order)
+                        .header("Authorization", bearer(OWNER)).header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reasonCode\":\"CHANGE_OF_PLAN\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        String refund = result.path("data").path("merchantRefundNo").asText();
+        assertThat(refund).isNotBlank();
+        return refund;
+    }
+
+    private String approveOrderRefundForTest(long order, String key) throws Exception {
+        String refund = requestOrderRefundForTest(order, key);
+        jdbc.update("UPDATE sys_user SET role_type = ? WHERE id = ?", UserRole.ADMIN.getCode(), OTHER);
+        mvc.perform(post("/api/admin/refunds/{refundNo}/review", refund).header("Authorization", bearer(OTHER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isOk());
+        return refund;
+    }
+
+    private void stubSuccessfulRefundForTest(String event) {
+        doAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            RefundCommand request = call.getArgument(0);
+            assertThat(request.amountMinor()).isEqualTo(AMOUNT_MINOR);
+            assertThat(request.currency()).isEqualTo("CNY");
+            return refundReceiptForTest(event, "SUCCEEDED", request, clock.instant());
+        }).when(gateway).requestRefund(any());
+    }
+
+    private static Observation refundReceiptForTest(String event, String status, RefundCommand refund, Instant time) {
+        return new Observation(event, ACCOUNT, "REFUND", status, refund.orderId(), refund.merchantPaymentNo(),
+                "sim-" + refund.merchantPaymentNo(), refund.merchantRefundNo(), "sim-" + refund.merchantRefundNo(),
+                refund.amountMinor(), refund.currency(), time);
+    }
+
+    private boolean hasSuccessfulExceptionRefundForTest(long order) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) FROM refund_order WHERE order_id = ? AND purpose = 'EXCEPTION_REFUND'
+                    AND status = 'SUCCEEDED'
+                """, Long.class, order) == 1L;
+    }
+
+    private void assertExceptionRefundForTest(long order, String payment) {
+        assertThat(jdbc.queryForList("""
+                SELECT r.status, r.amount_minor, p.merchant_payment_no
+                FROM refund_order r JOIN payment_attempt p ON p.id = r.payment_id
+                WHERE r.order_id = ? AND r.purpose = 'EXCEPTION_REFUND'
+                """, order)).satisfiesExactly(refund -> assertThat(refund).containsEntry("status", "SUCCEEDED")
+                .containsEntry("amount_minor", AMOUNT_MINOR).containsEntry("merchant_payment_no", payment));
+    }
+
+    private String refundStatusForTest(String refund) {
+        return jdbc.queryForObject("SELECT status FROM refund_order WHERE merchant_refund_no = ?", String.class, refund);
+    }
+
+    private String releaseTaskStatusForTest(long order) {
+        return jdbc.queryForObject("""
+                SELECT task_status FROM inventory_compensation_task
+                WHERE order_id = ? AND session_id = ? AND task_type = 'ORDER_RELEASE'
+                """, String.class, order, routeId);
+    }
+
+    private void runTradeUntilForTest(BooleanSupplier reached) {
+        for (int round = 0; round < 8 && !reached.getAsBoolean(); round++) {
+            clock.set(clock.instant().plusSeconds(10L << round));
+            worker.runOnce();
+        }
+        assertThat(reached.getAsBoolean()).isTrue();
+    }
+
+    @Test
+    void closesNewerActiveAttemptWhileOlderCaptureRefundRemainsUncertain() throws Exception {
+        long order = newOrder();
+        String older = open(order);
+        String terminal = "{\"test\":\"old-attempt-closed\"}";
+        stubWebhook(terminal, receipt("old-attempt-closed", "CLOSED", command(order, older), BOOKED));
+        postWebhook(terminal).andExpect(status().isOk());
+        worker.runOnce();
+        assertThat(attemptStatus(older)).isEqualTo("CLOSED");
+
+        doAnswer(call -> receipt("newer-attempt-open", "OPEN", call.getArgument(0), null))
+                .when(gateway).createPayment(any());
+        String newer = start(order, "newer-attempt-01");
+        worker.runOnce();
+        assertThat(attemptStatus(newer)).isEqualTo("OPEN");
+
+        Instant chargedAt = BOOKED.plusSeconds(1);
+        clock.set(chargedAt);
+        String capture = "{\"test\":\"old-attempt-had-captured\"}";
+        stubWebhook(capture, receipt("old-attempt-had-captured", "SUCCEEDED", command(order, older), chargedAt));
+        postWebhook(capture).andExpect(status().isOk());
+        worker.runOnce();
+        assertThat(attemptStatus(older)).isEqualTo("SUCCEEDED");
+
+        clock.set(BOOKED.plus(WINDOW));
+        doThrow(new PaymentGateway.Unavailable("synthetic refund timeout")).when(gateway).requestRefund(any());
+        doAnswer(call -> receipt("confirmed-close-newer", "CLOSED", call.getArgument(0), clock.instant()))
+                .when(gateway).closePayment(any());
+        worker.runOnce();
+        assertThat(attemptStatus(newer)).isEqualTo("CLOSED");
+        assertOrder(order, OrderStatus.WAIT_PAY);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+
+        doAnswer(call -> refundReceiptForTest("reconciled-older-refund", "SUCCEEDED",
+                call.getArgument(0), clock.instant())).when(gateway).queryRefund(any());
+        runUntilOrderStatus(order, OrderStatus.CANCELLED);
+        assertExceptionRefundForTest(order, older);
+        assertThat(countReleaseTasks(order)).isOne();
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void anUncertainRefundReachingDepartureRaisesOneReviewWithoutReleasingStock() throws Exception {
+        long order = newOrder();
+        confirmCaptureForRefundTest(order);
+        String merchant = approveOrderRefundForTest(order, "refund-departure-manual");
+        doThrow(new PaymentGateway.Unavailable("synthetic unresolved refund")).when(gateway).requestRefund(any());
+        doThrow(new PaymentGateway.Unavailable("synthetic unresolved query")).when(gateway).queryRefund(any());
+        worker.runOnce();
+        assertThat(refundStatusForTest(merchant)).isEqualTo("UNKNOWN");
+        clock.set(jdbc.queryForObject("SELECT session_starts_at FROM appointment_order WHERE id = ?",
+                LocalDateTime.class, order).toInstant(ZoneOffset.UTC));
+        worker.runOnce();
+        worker.runOnce();
+
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM trade_exception WHERE order_id = ? AND exception_type = 'REFUND_DEPARTURE_REVIEW'
+                  AND status = 'MANUAL_REVIEW'
+                """, Long.class, order)).isOne();
+        assertThat(refundStatusForTest(merchant)).isEqualTo("UNKNOWN");
+        assertOrder(order, OrderStatus.PAID);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+        mvc.perform(post("/api/order/{orderId}/complete", order).header("Authorization", bearer(OTHER)))
+                .andExpect(status().isConflict());
     }
 
     private long newOrder() {

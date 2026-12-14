@@ -44,7 +44,7 @@ final class SimulatorPaymentGateway implements PaymentGateway {
     private static final Pattern HEX_SIGNATURE = Pattern.compile("[a-f0-9]{64}");
     private static final long MAX_WIRE_AMOUNT = 9_999_999_999L;
     private static final Set<String> PAYMENT_STATES = Set.of("OPEN", "SUCCEEDED", "CLOSED", "NOT_FOUND");
-    private static final Set<String> REFUND_STATES = Set.of("SUCCEEDED", "FAILED", "NOT_FOUND");
+    private static final Set<String> REFUND_STATES = Set.of("SUCCEEDED", "FAILED", "ALREADY_REFUNDED", "NOT_FOUND");
 
     private final URI origin;
     private final String account;

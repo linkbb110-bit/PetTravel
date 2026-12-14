@@ -39,6 +39,8 @@ public class RefundOrder {
     private String requestHash;
     private LocalDateTime reviewedAtUtc;
     private LocalDateTime providerRefundedAtUtc;
+    /** 已确认未退款后，运营审计解冻的 UTC 时间。 */
+    private LocalDateTime unfrozenAtUtc;
     private LocalDateTime createTimeUtc;
     private LocalDateTime updateTimeUtc;
 }

@@ -29,7 +29,7 @@ class OrderCancellationTransactionServiceTest {
         routeMapper = mock(CampRouteMapper.class);
         inventoryTaskService = mock(InventoryTaskService.class);
         service = new OrderCancellationTransactionService(orderMapper, routeMapper,
-                mock(RouteSessionMapper.class), inventoryTaskService);
+                mock(RouteSessionMapper.class), inventoryTaskService, mock(OrderPaymentWindow.class));
     }
 
     @Test

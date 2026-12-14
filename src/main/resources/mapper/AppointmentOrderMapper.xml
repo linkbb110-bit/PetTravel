@@ -94,16 +94,13 @@
               WHERE t.order_id = o.id AND t.operation_type = 'CLOSE'
                 AND t.operation_key = #{operationKey} AND t.status = 'SUCCEEDED'
           )
-          AND NOT EXISTS (
-              SELECT 1 FROM payment_attempt p
-              WHERE p.order_id = o.id AND p.status NOT IN ('CLOSED', 'FAILED')
-          )
+          <include refid="noOutstandingPayments" />
           AND NOT EXISTS (
               SELECT 1 FROM trade_exception x
               WHERE x.order_id = o.id AND x.status != 'RESOLVED'
                 AND x.exception_type IN (
                     'PAYMENT_FACT_MISMATCH', 'PAYMENT_CAPTURE_MISSING_EVIDENCE',
-                    'CONFLICTING_CAPTURE_TIME', 'PAYMENT_OPEN_MISSING_PROVIDER_ID'
+                    'CONFLICTING_CAPTURE_TIME', 'PAYMENT_OPEN_MISSING_PROVIDER_ID', 'PAYMENT_FACT_REVIEW_REQUIRED'
                 )
           )
           AND NOT EXISTS (
@@ -117,6 +114,72 @@
                       WHERE x.fact_id = f.id AND x.status != 'RESOLVED'
                   )
               )
+          )
+    </update>
+
+    <!-- 在订单锁内使用，判断所有支付尝试是否已证明不能扣款或已全额退款。 -->
+    <sql id="noOutstandingPayments">
+        AND NOT EXISTS (
+            SELECT 1 FROM payment_attempt p
+            WHERE p.order_id = o.id AND p.status NOT IN ('CLOSED', 'FAILED')
+              AND (p.status != 'SUCCEEDED' OR NOT EXISTS (
+                  SELECT 1 FROM refund_order r WHERE r.payment_id = p.id AND r.status = 'SUCCEEDED'
+              ))
+        )
+    </sql>
+
+    <update id="confirmFree">
+        UPDATE appointment_order
+        SET order_status = 1, applied_payment_id = #{paymentId}, pay_time = #{paidAt}, update_time = #{paidAt}
+        WHERE id = #{orderId} AND user_id = #{userId} AND is_deleted = 0 AND order_status = 0
+          AND payment_policy = 'FREE' AND order_amount = 0 AND applied_payment_id IS NULL
+          AND payment_deadline_at_utc &gt; #{decisionUtc}
+          AND EXISTS (
+              SELECT 1 FROM payment_attempt p
+              WHERE p.id = #{paymentId} AND p.order_id = #{orderId} AND p.channel = 'FREE'
+                AND p.status = 'SUCCEEDED' AND p.amount_minor = 0
+          )
+    </update>
+
+    <update id="cancelPaidFree">
+        UPDATE appointment_order
+        SET order_status = 2, close_reason = 'FREE_CANCELLATION', update_time = CURRENT_TIMESTAMP
+        WHERE id = #{orderId} AND user_id = #{userId} AND is_deleted = 0 AND order_status = 1
+          AND payment_policy = 'FREE' AND session_starts_at &gt; #{decisionUtc}
+          AND EXISTS (
+              SELECT 1 FROM payment_attempt p
+              WHERE p.order_id = #{orderId} AND p.channel = 'FREE' AND p.amount_minor = 0
+                AND p.status = 'SUCCEEDED'
+          )
+    </update>
+
+    <update id="closeAfterRefund">
+        UPDATE appointment_order o
+        SET o.order_status = 2, o.close_reason = 'REFUND_CONFIRMED', o.update_time = CURRENT_TIMESTAMP
+        WHERE o.id = #{orderId} AND o.is_deleted = 0 AND o.payment_policy = 'GATEWAY'
+          AND EXISTS (
+              SELECT 1 FROM refund_order r WHERE r.id = #{refundId} AND r.order_id = o.id AND r.status = 'SUCCEEDED'
+                AND (
+                    (o.order_status = 1 AND r.purpose = 'ORDER_CANCELLATION' AND r.payment_id = o.applied_payment_id)
+                    OR (o.order_status = 0 AND r.purpose = 'EXCEPTION_REFUND' AND o.applied_payment_id IS NULL
+                      AND (o.payment_deadline_at_utc &lt;= #{decisionUtc} OR EXISTS (
+                          SELECT 1 FROM trade_operation t WHERE t.order_id = o.id AND t.operation_type = 'CLOSE'
+                      ))
+                      <include refid="noOutstandingPayments" />
+                      AND NOT EXISTS (
+                          SELECT 1 FROM trade_fact_inbox f JOIN payment_attempt p
+                            ON p.merchant_payment_no = f.merchant_payment_no
+                           AND p.channel = f.channel AND p.provider_account = f.provider_account
+                          WHERE p.order_id = o.id AND (
+                              (f.event_type = 'PAYMENT' AND f.event_status = 'SUCCEEDED'
+                                AND f.status != 'SUCCEEDED')
+                              OR EXISTS (
+                                  SELECT 1 FROM trade_exception x WHERE x.fact_id = f.id AND x.status != 'RESOLVED'
+                                    AND (x.refund_id IS NULL OR x.refund_id != r.id)
+                              )
+                          )
+                      ))
+                )
           )
     </update>
 
@@ -146,12 +209,15 @@
     </update>
 
     <update id="markCompleted">
-        UPDATE appointment_order
-        SET order_status = 3,
-            update_time = CURRENT_TIMESTAMP
-        WHERE id = #{orderId}
-          AND order_status = 1
-          AND is_deleted = 0
+        UPDATE appointment_order o
+        SET o.order_status = 3, o.update_time = CURRENT_TIMESTAMP
+        WHERE o.id = #{orderId} AND o.order_status = 1 AND o.is_deleted = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM refund_order r WHERE r.order_id = o.id AND r.payment_id = o.applied_payment_id
+                AND r.purpose = 'ORDER_CANCELLATION'
+                AND (r.status IN ('APPROVED', 'SUBMITTED', 'UNKNOWN', 'SUCCEEDED')
+                  OR (r.status = 'FAILED' AND r.unfrozen_at_utc IS NULL))
+          )
     </update>
 
     <select id="findTimeoutOrderIds" resultType="long">

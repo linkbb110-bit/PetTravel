@@ -90,21 +90,34 @@ class PaymentLedger {
         if (order.getOrderStatus() != OrderStatus.WAIT_PAY) {
             return new Dispatch(Action.DONE, null);
         }
-        if (service.hasConflictingFacts(order.getId()) || payments.exists(Wrappers.<PaymentAttempt>lambdaQuery()
-                .eq(PaymentAttempt::getOrderId, order.getId())
-                .eq(PaymentAttempt::getStatus, PaymentAttemptStatus.SUCCEEDED))) {
+        if (service.hasConflictingFacts(order.getId())) {
             return new Dispatch(Action.CAPTURE_HELD, null);
         }
         PaymentAttempt active = payments.selectOne(Wrappers.<PaymentAttempt>lambdaQuery()
                 .eq(PaymentAttempt::getOrderId, order.getId())
                 .in(PaymentAttempt::getStatus, PaymentService.ACTIVE));
         if (active == null) {
-            return new Dispatch(Action.CLOSE_CONFIRMED, null);
+            Action state = hasUnrefundedCapture(order.getId()) ? Action.REFUND_PENDING : Action.CLOSE_CONFIRMED;
+            return new Dispatch(state, null);
         }
+        // 已有另一笔扣款在走退款时，仍需关闭本笔可能继续扣款的商户号。
         // 即使没有发送标记也向网关关闭商户号。网关的关闭终态能阻止迟到创建。
         return queue.markDispatched(job, now)
                 ? new Dispatch(Action.CLOSE, active)
                 : new Dispatch(Action.LEASE_LOST, null);
+    }
+
+    private boolean hasUnrefundedCapture(long orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM payment_attempt p
+                    WHERE p.order_id = ? AND p.status = 'SUCCEEDED'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM refund_order r
+                          WHERE r.payment_id = p.id AND r.status = 'SUCCEEDED'
+                      )
+                )
+                """, Boolean.class, orderId));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
@@ -135,7 +148,7 @@ class PaymentLedger {
         AppointmentOrder order = service.lockOrder(identified.getOrderId(), null);
         PaymentAttempt current = payments.selectById(identified.getId());
         // 与同事件异文的登记串行。先取订单行锁，保持关单与事实应用的锁顺序一致。
-        lockClaimedFact(fact);
+        queue.requireClaimedFact(fact);
         if (order == null || current == null || !matches(fact, current)) {
             reject(fact, current, "PAYMENT_FACT_MISMATCH", now);
             return;
@@ -155,17 +168,6 @@ class PaymentLedger {
             case "FAILED" -> noCapture(fact, current, PaymentAttemptStatus.FAILED, now);
             case "UNKNOWN", "NOT_FOUND" -> finishFact(fact, TradeFactStatus.SUCCEEDED, now, null);
             default -> reject(fact, current, "INCOMPATIBLE_PAYMENT_STATUS", now);
-        }
-    }
-
-    private void lockClaimedFact(TradeFact fact) {
-        boolean current = !jdbc.queryForList("""
-                SELECT id FROM trade_fact_inbox
-                WHERE id = ? AND status = 'PROCESSING' AND claim_version = ?
-                FOR UPDATE
-                """, Long.class, fact.getId(), fact.getClaimVersion()).isEmpty();
-        if (!current) {
-            throw new IllegalStateException("支付事实领取代次已变化");
         }
     }
 
@@ -346,7 +348,7 @@ class PaymentLedger {
         }
     }
 
-    enum Action { CREATE, FIND_OR_CREATE, QUERY, CLOSE, CLOSE_CONFIRMED, CAPTURE_HELD, DONE, LEASE_LOST }
+    enum Action { CREATE, FIND_OR_CREATE, QUERY, CLOSE, CLOSE_CONFIRMED, CAPTURE_HELD, REFUND_PENDING, DONE, LEASE_LOST }
 
     record Dispatch(Action action, PaymentAttempt attempt) {
     }

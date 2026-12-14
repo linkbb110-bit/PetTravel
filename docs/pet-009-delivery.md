@@ -41,3 +41,37 @@ RED 记录 `pet009b-red-final.log`，已认证请求预期业务拒绝 409，旧
 Java 17 全量 `mvnw.cmd -o -B -ntp clean verify` 通过 334 项，失败、错误及跳过均为 0。按 Surefire XML 的类名和用例名核对，PET-008 原 306 项和 A 的 317 项完整保留。实际容器运行 92 项，包括真实 MySQL 迁移 10 项、旧库存 4 项、支付截止和取消 26 项、场次 40 项、网关支付 12 项。支付适配器另有 4 项独立签名与协议测试。日志为 `pet009b-hardened-full.log`。
 
 本地 Spring Boot、独立 Node 模拟器、MySQL 8.4、Redis 7.4 和实际 HTTP 的联合验证通过。创建应答丢失后按原商户号恢复，模拟付款后订单最终已付，重复签名投递没有重复入账，库存仍正确占用。证据为 `pet009b-hardened-protocol-run.log`。
+
+## C · 整单退款、人工复核与零元确认
+
+退款申请限本人订单，审核和解冻限数据库当前角色为管理员的账号。整单金额来自已应用的原支付流水。普通退款需要可信的未来出发时间，缺少该时间的路线单保留记录供查询。零元订单由独立入口确认，账本 `channel=FREE` 不填第三方字段。存在可信未来出发时间的已确认零元场次单可主动退订。 [退款和零元接口](../src/main/java/com/nfu/pettravel/payment/TradeRefundController.java)
+
+审核和核销先锁定同一订单。审核事务写入 `APPROVED`、任务和操作审计。在外部调用前提交发送标记，随后按原商户退款号查单。超时和查无结果保持冻结。查询仍找不到时只允许同号幂等重试。超过重试预算或到达出发时刻进入人工复核，待查或已知冲突期间继续冻结。 [退款服务](../src/main/java/com/nfu/pettravel/payment/RefundService.java) · [退款作业](../src/main/java/com/nfu/pettravel/payment/RefundWorker.java)
+
+验签和同步查询返回走同一收件箱。状态写入按原支付号、商户、订单、币种、分值和时间核对。可信退款与 MySQL 订单、对应库存及耐久释放任务同事务提交，Redis 提交后恢复。若本地事务失败，已归档的外部事实独立保留，可重放同一事务。停售、截止和活动结束不因恢复库存而改变可约性。 [退款事实处理](../src/main/java/com/nfu/pettravel/payment/RefundLedger.java) · [库存交易](../src/main/java/com/nfu/pettravel/service/impl/OrderCancellationTransactionService.java)
+
+超期、已关闭及额外扣款按原流水申请整笔异常退款。已关闭订单保持关闭。已付有效订单收到额外款项时，退款仅退额外扣款。旧尝试有可信扣款而新尝试仍可扣款时，先请求关闭新尝试，待旧款退回且新尝试确认关闭才释放名额。复用原订单的路线或场次库存归属。 [支付事实处理和关单决策](../src/main/java/com/nfu/pettravel/payment/PaymentLedger.java) · [关单与履约 SQL](../src/main/resources/mapper/AppointmentOrderMapper.xml)
+
+渠道确认未退款时，审核资格、有效状态及出发时间仍需二次核对才能解冻，追加一条管理员审计。渠道报告原流水已按其他退款号退回属于证据冲突。模拟器 v2 将此前对重复退款号的 `FAILED` 迁移为 `ALREADY_REFUNDED`，并以专用 REJECT 故障模拟可证明无资金影响的拒绝。MySQL 新增迁移 `V20261213.04`，为旧退款默认保留空解冻时间，并引入追加式操作审计。 [本地模拟渠道](../scripts/payment-simulator.cjs) · [审计迁移](../src/main/resources/db/migration/V20261213.04__add_refund_release_audit.sql)
+
+```mermaid
+stateDiagram-v2
+    [*] --> REQUESTED: 用户提交
+    REQUESTED --> REJECTED: 拒绝申请
+    REQUESTED --> APPROVED: 审核加锁并冻结
+    APPROVED --> SUBMITTED: 持久记录发送
+    SUBMITTED --> UNKNOWN: 响应不确定
+    SUBMITTED --> SUCCEEDED: 可信资金事实
+    UNKNOWN --> SUCCEEDED: 同号查询或回调
+    SUBMITTED --> FAILED: 证明未退款
+    UNKNOWN --> FAILED: 证明未退款
+    FAILED --> FAILED: 审计解冻履约
+```
+
+RED 记录 `pet009c-red.log`、`pet009c-capture-red.log` 和 `pet009c-departure-red.log`，分别覆盖缺失本人退款和零元确认入口、旧流水扣款时新流水仍可支付，以及未知退款到达出发时间时缺少复核记录。独立模拟器回环证据 `pet009c-simulator-smoke.log` 覆盖不可反转的拒绝、丢失退款应答、同号查询、重复退款上限、带签名回调及重启兼容。
+
+首轮全量的真实容器用例全部通过。共享 H2 测试库多次初始化时，新审计表未清理，造成后续 Spring 测试上下文加载失败。修复延续测试 Schema 的初始化方式，补上审计表清理，现有测试断言和 MySQL 正式迁移未因此调整。
+
+最终 Java 17 全量 `mvnw.cmd -o -B -ntp clean verify` 通过 349 项，失败、错误及跳过为 0。按用例名对照保留 PET-008 原 306 项和 B 阶段 334 项。真实容器执行 107 项，包括迁移 11 项、旧库存 4 项、支付截止和取消 26 项、场次 40 项和网关交易 26 项。新迁移测试验证从 B 升级保留已存在支付和退款账本。证据为 `pet009c-final-full.log` 及 Surefire XML。
+
+实际 Spring Boot、模拟网关、MySQL、Redis 与 HTTP 联调通过。场次付费退款在渠道丢弃应答后仍结算，订单关闭且只登记一次对应场次库存释放。渠道确认拒绝退款后保持冻结，管理员按可信事实解冻后才能核销，并留下审计记录。历史路线库存没有受到场次退款影响。证据为 `pet009c-protocol-smoke.log`。

@@ -2,6 +2,7 @@ package com.nfu.pettravel.service;
 
 import com.nfu.pettravel.cache.RouteCacheService;
 import com.nfu.pettravel.entity.AppointmentOrder;
+import com.nfu.pettravel.enums.OrderStatus;
 import com.nfu.pettravel.enums.PaymentPolicy;
 import com.nfu.pettravel.inventory.InventoryGateway;
 import com.nfu.pettravel.mapper.AppointmentOrderMapper;
@@ -49,7 +50,19 @@ public class OrderCancellationService {
             paymentService.requestClose(orderId, expectedUserId, false);
             return false;
         }
+        if (order != null && expectedUserId != null && order.getPaymentPolicy() == PaymentPolicy.FREE
+                && order.getOrderStatus() == OrderStatus.PAID) {
+            return releaseAfterCommit(transactionService.cancelPaidFree(orderId, expectedUserId));
+        }
         return releaseAfterCommit(transactionService.cancelWaitPay(orderId, expectedUserId));
+    }
+
+    public void lockTradeInventory(long orderId) {
+        transactionService.lockTradeInventory(orderId);
+    }
+
+    public boolean closeAfterRefund(long orderId, long refundId) {
+        return releaseAfterCommit(transactionService.closeAfterRefund(orderId, refundId));
     }
 
     public boolean closeGateway(long orderId, String reason) {
