@@ -14,11 +14,13 @@ public record KnowledgeProperties(
         @DefaultValue("/v1/embeddings") String embeddingsPath,
         @DefaultValue("") String embeddingBaseUrl,
         @DefaultValue("") String indexFile,
-        @DefaultValue("false") boolean warmup) {
+        @DefaultValue("false") boolean warmup,
+        @DefaultValue("16") int embeddingBatchSize) {
 
     @ConstructorBinding
     public KnowledgeProperties {
-        if (dimensions < 1 || dimensions > 4096 || !Double.isFinite(similarityThreshold)
+        if (dimensions < 1 || dimensions > 4096 || embeddingBatchSize < 1 || embeddingBatchSize > 16
+                || !Double.isFinite(similarityThreshold)
                 || similarityThreshold <= 0.5 || similarityThreshold > 1) {
             throw new IllegalArgumentException("Invalid knowledge embedding settings");
         }
@@ -26,6 +28,11 @@ public record KnowledgeProperties(
                 || embeddingsPath.contains("?") || embeddingsPath.contains("#")) {
             throw new IllegalArgumentException("Embedding path must be relative to the configured service");
         }
+    }
+
+    public KnowledgeProperties(boolean enabled, String directory, String model, int dimensions, double threshold,
+                               String path, String embeddingBaseUrl, String indexFile, boolean warmup) {
+        this(enabled, directory, model, dimensions, threshold, path, embeddingBaseUrl, indexFile, warmup, 16);
     }
 
     public KnowledgeProperties(boolean enabled, String directory, String model, int dimensions, double threshold, String path) {

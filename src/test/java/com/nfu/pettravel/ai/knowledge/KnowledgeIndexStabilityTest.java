@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.*;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.CountDownLatch;
@@ -20,6 +23,31 @@ import static org.mockito.Mockito.*;
 
 class KnowledgeIndexStabilityTest {
     @TempDir Path directory;
+
+    @Test
+    void configuredProviderBatchLimitIsAppliedToIndexRequests() throws Exception {
+        var corpus = corpus();
+        when(corpus.split(corpus.read())).thenReturn(IntStream.range(0, 21)
+                .mapToObj(i -> new Document("装备分块" + i)).toList());
+        var provider = mock(EmbeddingModel.class);
+        var sizes = new java.util.ArrayList<Integer>();
+        when(provider.call(any(EmbeddingRequest.class))).thenAnswer(invocation -> {
+            EmbeddingRequest request = invocation.getArgument(0);
+            int size = request.getInstructions().size();
+            if (size > 10) {
+                throw new IllegalArgumentException("Provider accepts at most 10 inputs");
+            }
+            sizes.add(size);
+            return vectors(request);
+        });
+        var settings = new Binder(new MapConfigurationPropertySource(java.util.Map.of(
+                "pettravel.ai.knowledge.embedding-batch-size", 10,
+                "pettravel.ai.knowledge.dimensions", 3)))
+                .bind("pettravel.ai.knowledge", Bindable.of(KnowledgeProperties.class)).get();
+
+        assertThat(new InMemoryKnowledgeRetriever(corpus, provider, settings).retrieve("装备")).hasSize(4);
+        assertThat(sizes).containsExactly(10, 10, 1, 1);
+    }
 
     @Test
     void failedSecondBatchResumesWithoutReembeddingFirstBatch() throws Exception {

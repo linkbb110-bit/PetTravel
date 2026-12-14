@@ -34,6 +34,7 @@ pettravel:
       embedding-base-url: ${PETTRAVEL_AI_EMBEDDING_BASE_URL:}
       embeddings-path: ${PETTRAVEL_AI_EMBEDDINGS_PATH:/v1/embeddings}
       dimensions: ${PETTRAVEL_AI_EMBEDDING_DIMENSIONS:1536}
+      embedding-batch-size: ${PETTRAVEL_AI_KNOWLEDGE_EMBEDDING_BATCH_SIZE:16}
       similarity-threshold: ${PETTRAVEL_AI_KNOWLEDGE_THRESHOLD:0.65}
       index-file: ${PETTRAVEL_AI_KNOWLEDGE_INDEX_FILE:}
       warmup: ${PETTRAVEL_AI_KNOWLEDGE_WARMUP:false}

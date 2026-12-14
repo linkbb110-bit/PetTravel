@@ -20,7 +20,6 @@ import java.util.concurrent.locks.ReentrantLock;
 final class InMemoryKnowledgeRetriever implements KnowledgeRetriever {
     private static final Logger LOG = LoggerFactory.getLogger(InMemoryKnowledgeRetriever.class);
     private static final String CHUNK_FORMAT = "pettravel-004-split-v1";
-    private static final int BATCH_SIZE = 16;
 
     private final KnowledgeCorpus corpus;
     private final CheckedEmbeddingModel model;
@@ -119,7 +118,9 @@ final class InMemoryKnowledgeRetriever implements KnowledgeRetriever {
                 checkInterrupted();
                 int offset = build.vectors().size();
                 embeddingCalls++;
-                build.vectors().addAll(model.encodeBatch(chunks.subList(offset, Math.min(offset + BATCH_SIZE, chunks.size()))));
+                // 供应商的单请求条数限制各不相同，失败续建继续从已校验向量的条数开始。
+                int end = Math.min(offset + properties.embeddingBatchSize(), chunks.size());
+                build.vectors().addAll(model.encodeBatch(chunks.subList(offset, end)));
             }
             checkInterrupted();
             VectorStore next = null;
