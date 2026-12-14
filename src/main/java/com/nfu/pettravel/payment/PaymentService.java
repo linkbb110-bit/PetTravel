@@ -43,6 +43,7 @@ public class PaymentService {
     static final String CHANNEL = "SIMULATOR";
     static final List<PaymentAttemptStatus> ACTIVE = List.of(
             PaymentAttemptStatus.CREATE_PENDING, PaymentAttemptStatus.OPEN, PaymentAttemptStatus.UNKNOWN);
+    private static final int HISTORY_PAGE_SIZE = 20;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{8,128}");
     private static final List<String> BLOCKING_FACT_ERRORS = List.of("PAYMENT_FACT_MISMATCH",
             "PAYMENT_CAPTURE_MISSING_EVIDENCE", "CONFLICTING_CAPTURE_TIME", "PAYMENT_OPEN_MISSING_PROVIDER_ID",
@@ -92,20 +93,13 @@ public class PaymentService {
         }
 
         LocalDateTime now = now();
-        if (!clock.gatewayMode() || order.getOrderStatus() != OrderStatus.WAIT_PAY
-                || order.getPaymentDeadlineAtUtc() == null || !now.isBefore(order.getPaymentDeadlineAtUtc())
-                || hasCloseIntent(orderId) || hasConflictingFacts(orderId)
-                || amount <= 0 || !"CNY".equals(order.getCurrency())) {
+        if (!permitsNewAttempt(order, now)) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
         }
         if (gateway == null) {
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "支付渠道暂不可用");
         }
-        boolean hasPayment = payments.exists(Wrappers.<PaymentAttempt>lambdaQuery()
-                .eq(PaymentAttempt::getOrderId, orderId)
-                .and(states -> states.in(PaymentAttempt::getStatus, ACTIVE)
-                        .or().eq(PaymentAttempt::getStatus, PaymentAttemptStatus.SUCCEEDED)));
-        if (hasPayment) {
+        if (hasBlockingAttempt(orderId)) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID, "订单已有付款处理中或有待核对的款项");
         }
 
@@ -128,10 +122,7 @@ public class PaymentService {
     }
 
     public PaymentView status(long userId, long orderId, String merchantNo) {
-        AppointmentOrder order = orders.selectById(orderId);
-        if (order == null || !Objects.equals(userId, order.getUserId()) || !isVisible(order)) {
-            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
-        }
+        AppointmentOrder order = requireVisibleOrder(orderId, userId);
         PaymentAttempt payment = payments.selectOne(Wrappers.<PaymentAttempt>lambdaQuery()
                 .eq(PaymentAttempt::getOrderId, orderId)
                 .eq(PaymentAttempt::getUserId, userId)
@@ -140,6 +131,29 @@ public class PaymentService {
             throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
         }
         return view(payment, gateways.getIfAvailable(), order);
+    }
+
+    /** 查询本人账本，即使已切换模式或订单关闭也保留已发生的付款事实。 */
+    public List<PaymentView> listOwned(long userId, long orderId) {
+        AppointmentOrder order = requireVisibleOrder(orderId, userId);
+        List<PaymentAttempt> history = payments.selectList(Wrappers.<PaymentAttempt>lambdaQuery()
+                .eq(PaymentAttempt::getOrderId, orderId)
+                .eq(PaymentAttempt::getUserId, userId)
+                .orderByDesc(PaymentAttempt::getId)
+                .last("LIMIT " + HISTORY_PAGE_SIZE));
+        if (history.isEmpty()) {
+            return List.of();
+        }
+        PaymentGateway gateway = gateways.getIfAvailable();
+        PaymentAttempt latest = history.get(0);
+        // 仅最新终态提供重试提示。真正的发起仍在订单锁内重新判断。
+        boolean retryAllowed = gateway != null && isRetryableTerminal(latest.getStatus())
+                && permitsNewAttempt(order, now()) && !hasBlockingAttempt(orderId);
+        return history.stream().map(attempt -> view(attempt, gateway, order, attempt == latest && retryAllowed)).toList();
+    }
+
+    boolean demoPaymentsEnabled() {
+        return clock.permitsDemoPayment(null);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
@@ -207,7 +221,39 @@ public class PaymentService {
         return order;
     }
 
+    private AppointmentOrder requireVisibleOrder(long orderId, long userId) {
+        AppointmentOrder order = orders.selectById(orderId);
+        if (order == null || !Objects.equals(userId, order.getUserId()) || !isVisible(order)) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+        }
+        return order;
+    }
+
+    private boolean permitsNewAttempt(AppointmentOrder order, LocalDateTime now) {
+        return clock.gatewayMode() && order.getPaymentPolicy() == PaymentPolicy.GATEWAY
+                && order.getOrderStatus() == OrderStatus.WAIT_PAY
+                && order.getPaymentDeadlineAtUtc() != null && now.isBefore(order.getPaymentDeadlineAtUtc())
+                && order.getOrderAmount() != null && order.getOrderAmount().signum() > 0
+                && "CNY".equals(order.getCurrency()) && !hasCloseIntent(order.getId())
+                && !hasConflictingFacts(order.getId());
+    }
+
+    private boolean hasBlockingAttempt(long orderId) {
+        return payments.exists(Wrappers.<PaymentAttempt>lambdaQuery()
+                .eq(PaymentAttempt::getOrderId, orderId)
+                .and(states -> states.in(PaymentAttempt::getStatus, ACTIVE)
+                        .or().eq(PaymentAttempt::getStatus, PaymentAttemptStatus.SUCCEEDED)));
+    }
+
+    private static boolean isRetryableTerminal(PaymentAttemptStatus status) {
+        return status == PaymentAttemptStatus.CLOSED || status == PaymentAttemptStatus.FAILED;
+    }
+
     private PaymentView view(PaymentAttempt attempt, PaymentGateway gateway, AppointmentOrder order) {
+        return view(attempt, gateway, order, false);
+    }
+
+    private PaymentView view(PaymentAttempt attempt, PaymentGateway gateway, AppointmentOrder order, boolean retryAllowed) {
         String checkoutUrl = null;
         if (gateway != null && attempt.getStatus() == PaymentAttemptStatus.OPEN
                 && order.getOrderStatus() == OrderStatus.WAIT_PAY
@@ -216,7 +262,7 @@ public class PaymentService {
             checkoutUrl = gateway.checkoutUrl(attempt.getMerchantPaymentNo());
         }
         return new PaymentView(attempt.getMerchantPaymentNo(), Long.toString(attempt.getOrderId()),
-                attempt.getStatus(), attempt.getAmountMinor(), attempt.getCurrency(), checkoutUrl);
+                attempt.getStatus(), attempt.getAmountMinor(), attempt.getCurrency(), checkoutUrl, retryAllowed);
     }
 
     private boolean isVisible(AppointmentOrder order) {
@@ -233,6 +279,6 @@ public class PaymentService {
     }
 
     public record PaymentView(String merchantPaymentNo, String orderId, PaymentAttemptStatus status,
-                              Long amountMinor, String currency, String checkoutUrl) {
+                              Long amountMinor, String currency, String checkoutUrl, boolean retryAllowed) {
     }
 }

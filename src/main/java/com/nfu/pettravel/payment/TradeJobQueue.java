@@ -152,6 +152,14 @@ class TradeJobQueue {
         }
     }
 
+    // 仅在同一事务核对原事实后清理此事实的技术性复核，其他冲突仍由原条件拦截。
+    void resolveFactRetryReview(TradeFact fact, String exceptionType, LocalDateTime now) {
+        jdbc.update("""
+                UPDATE trade_exception SET status = 'RESOLVED', update_time_utc = ?
+                WHERE fact_id = ? AND exception_type = ? AND status = 'MANUAL_REVIEW'
+                """, now, fact.getId(), exceptionType);
+    }
+
     boolean finishFact(TradeFact fact, TradeFactStatus status, int retries, LocalDateTime due,
                        LocalDateTime now, String errorCode) {
         return jdbc.update("""

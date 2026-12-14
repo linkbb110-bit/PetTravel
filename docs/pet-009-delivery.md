@@ -75,3 +75,21 @@ RED 记录 `pet009c-red.log`、`pet009c-capture-red.log` 和 `pet009c-departure-
 最终 Java 17 全量 `mvnw.cmd -o -B -ntp clean verify` 通过 349 项，失败、错误及跳过为 0。按用例名对照保留 PET-008 原 306 项和 B 阶段 334 项。真实容器执行 107 项，包括迁移 11 项、旧库存 4 项、支付截止和取消 26 项、场次 40 项和网关交易 26 项。新迁移测试验证从 B 升级保留已存在支付和退款账本。证据为 `pet009c-final-full.log` 及 Surefire XML。
 
 实际 Spring Boot、模拟网关、MySQL、Redis 与 HTTP 联调通过。场次付费退款在渠道丢弃应答后仍结算，订单关闭且只登记一次对应场次库存释放。渠道确认拒绝退款后保持冻结，管理员按可信事实解冻后才能核销，并留下审计记录。历史路线库存没有受到场次退款影响。证据为 `pet009c-protocol-smoke.log`。
+
+## D · 用户交易与运营管理
+
+「我的订单」显示服务端固定支付截止，按北京时间呈现。用户在支付详情中发起模拟支付或查询已存在的流水。客户端保留未确认请求的幂等键，合法重试提示来自 GET 结果。打开模拟收银台只接受回环地址与对应流水的 checkout 链接。付款与退款结论来自服务端账本，刷新详情及关闭对话框可同步订单状态。网关模式下历史待付订单只显示允许的操作，零元订单单独确认。 [用户交易界面](../src/main/resources/static/travel/trade.js)
+
+「交易管理」使用数据库当前角色决定入口权限。运营端可查看分页支付流水、退款流水、异常和失败任务，查询按订单、状态和游标过滤。敏感请求摘要、签名和密钥不进入运营 DTO。审核、解冻及重试追加操作审计。 [运营控制器](../src/main/java/com/nfu/pettravel/payment/TradeAdminController.java) · [运营页面](../src/main/resources/static/travel/trade-admin.js)
+
+| 接口 | 可见范围与语义 |
+| --- | --- |
+| `GET /api/orders/capabilities` | 本次认证的用户。返回演示模式、当前交易管理员能力。 |
+| `GET /api/orders/{orderId}/payments` | 订单本人。最多 20 笔，从最新开始。只有最新终态可能提示允许发起下一笔。 |
+| `GET /api/admin/payments`、`refunds`、`trade-exceptions`、`trade-operations` | 当前管理员。游标分页，支持 `orderId` 与 `status`。 |
+| `POST /api/admin/trade-operations/{operationId}/retry` | 当前管理员。CAS 重新排程同一命令，保留可能已发出标记及原商户号。已确认的关闭只重新排程本地释放。 |
+| `POST /api/admin/trade-facts/{factId}/retry` | 当前管理员。仅允许重放已持久化且因技术故障耗尽重试次数的事实。工作线程在事务中重新核对原始证据并结算。 |
+
+RED 记录 `pet009d-red.log` 与 `pet009d-fact-red.log`，覆盖本人支付查询、运营权限和重放已归档退款事实。重放用例通过真实 MySQL、Redis 人为触发本地库存事务失败，再恢复同一已验证事实并确认网关退款请求仅发送一次。
+
+D 专项通过 58 项，失败、错误及跳过为 0。包括 29 项真实 MySQL/Redis 网关交易用例、24 项 JWT 动态鉴权用例、4 项模拟协议用例及 1 项订单控制器测试。浏览器使用独立 Chrome 会话和隔离容器，走通登录、选场次预约、模拟收银、申请退款、运营审核与实际进度。MySQL 和 Redis 同步恢复一个场次名额，旧路线库存不变。内置浏览器桥接不可用，实际浏览器验收使用已安装的 Chrome 和本地 Playwright。证据为 `pet009d-focus.log`、`pet009d-browser.log` 及桌面和移动截图。

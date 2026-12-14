@@ -3,6 +3,7 @@ package com.nfu.pettravel.payment;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nfu.pettravel.common.ApiResponse;
 import com.nfu.pettravel.common.ErrorCode;
+import com.nfu.pettravel.enums.UserRole;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.payment.PaymentService.PaymentView;
 import com.nfu.pettravel.utils.UserContext;
@@ -17,6 +18,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 /**
  * 本人订单的支付发起及结果查询。请求不接收成交金额、订单归属或渠道结果。
  *
@@ -25,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @Validated
-@RequestMapping("/api/orders/{orderId}/payments")
+@RequestMapping("/api/orders")
 public class TradePaymentController {
     private final PaymentService payments;
 
@@ -33,7 +36,14 @@ public class TradePaymentController {
         this.payments = payments;
     }
 
-    @PostMapping
+    /** 前端能力提示。管理员权限来自本次请求已验证的当前角色。 */
+    @GetMapping("/capabilities")
+    public ApiResponse<TradeCapabilities> capabilities() {
+        currentUser();
+        return ApiResponse.success(new TradeCapabilities(payments.demoPaymentsEnabled(), UserContext.getRole() == UserRole.ADMIN));
+    }
+
+    @PostMapping("/{orderId}/payments")
     public ApiResponse<PaymentView> start(
             @PathVariable @Positive long orderId,
             @RequestHeader(value = "Idempotency-Key", required = false)
@@ -45,11 +55,19 @@ public class TradePaymentController {
         return ApiResponse.success(payments.begin(currentUser(), orderId, idempotencyKey));
     }
 
-    @GetMapping("/{merchantPaymentNo}")
+    @GetMapping("/{orderId}/payments")
+    public ApiResponse<List<PaymentView>> list(@PathVariable @Positive long orderId) {
+        return ApiResponse.success(payments.listOwned(currentUser(), orderId));
+    }
+
+    @GetMapping("/{orderId}/payments/{merchantPaymentNo}")
     public ApiResponse<PaymentView> get(
             @PathVariable @Positive long orderId,
             @PathVariable @Pattern(regexp = "[A-Za-z0-9._:-]{1,64}") String merchantPaymentNo) {
         return ApiResponse.success(payments.status(currentUser(), orderId, merchantPaymentNo));
+    }
+
+    public record TradeCapabilities(boolean demoPaymentsEnabled, boolean transactionAdmin) {
     }
 
     private static boolean supportedChannel(JsonNode input) {

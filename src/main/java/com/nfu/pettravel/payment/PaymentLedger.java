@@ -161,6 +161,7 @@ class PaymentLedger {
             return;
         }
 
+        queue.resolveFactRetryReview(fact, TradeAdminService.PAYMENT_FACT_REVIEW, now);
         switch (fact.getEventStatus()) {
             case "SUCCEEDED" -> capture(fact, order, current, now);
             case "OPEN" -> open(fact, current, now);

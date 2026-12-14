@@ -20,10 +20,11 @@ export function decodeResponse(source) {
     return JSON.parse(source.replace(tokens, token => /^-?\d{16,}$/.test(token) ? JSON.stringify(token) : token));
 }
 
-export async function request(path, { method = 'GET', body, session, signal } = {}) {
+export async function request(path, { method = 'GET', body, session, signal, idempotencyKey } = {}) {
     const headers = { Accept: 'application/json' };
     if (session) headers.Authorization = 'Bearer ' + session.token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     let response;
     try {
         response = await fetch('/api/' + path, {

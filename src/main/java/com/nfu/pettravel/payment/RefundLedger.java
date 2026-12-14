@@ -41,7 +41,7 @@ class RefundLedger {
     static final List<String> AUTO_REFUND_EXCEPTIONS = List.of(
             "CAPTURE_AFTER_CLOSE", "DUPLICATE_PAYMENT", "LATE_PAYMENT", "CAPTURE_AFTER_TERMINAL");
     private static final String DEPARTURE_REVIEW = "REFUND_DEPARTURE_REVIEW";
-    private static final List<String> EVIDENCE_CONFLICTS = List.of(
+    static final List<String> EVIDENCE_CONFLICTS = List.of(
             "INCOMPATIBLE_REFUND_EVENT", "REFUND_FACT_MISMATCH", "REFUND_EXTERNAL_CONFLICT",
             "REFUND_TERMINAL_CONFLICT", "REFUND_WITHOUT_DISPATCH");
     private static final List<RefundOrderStatus> IN_PROGRESS = List.of(
@@ -138,6 +138,7 @@ class RefundLedger {
             reject(fact, refund, "REFUND_FACT_MISMATCH", now);
             return;
         }
+        queue.resolveFactRetryReview(fact, TradeAdminService.REFUND_FACT_REVIEW, now);
         if ("NOT_FOUND".equals(fact.getEventStatus()) || "UNKNOWN".equals(fact.getEventStatus())) {
             finish(fact, TradeFactStatus.SUCCEEDED, now, null);
             return;

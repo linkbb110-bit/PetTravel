@@ -1,5 +1,7 @@
 import { currentSession, request, saveSession } from './api.js';
 import { button, empty, field, form, heading, input, link, node, option, price } from './ui.js';
+import { orderTradeActions, paymentDeadline } from './trade.js';
+import { showTradeAdmin } from './trade-admin.js';
 
 const page = document.querySelector('#page');
 const hero = document.querySelector('#hero');
@@ -8,8 +10,12 @@ const dialog = document.querySelector('#dialog');
 const dialogTitle = document.querySelector('#dialog-title');
 const dialogBody = document.querySelector('#dialog-body');
 const notice = document.querySelector('#notice');
-const screens = { routes: showRoutes, pets: showPets, orders: showOrders, assistant: showAssistant };
-const titles = { routes: '探索路线', pets: '我的宠物', orders: '我的订单', assistant: 'AI 出行助手' };
+const transactionNav = document.querySelector('[data-screen="transactions"]');
+const screens = { routes: showRoutes, pets: showPets, orders: showOrders, assistant: showAssistant,
+    transactions: showTradeAdmin };
+const titles = { routes: '探索路线', pets: '我的宠物', orders: '我的订单', assistant: 'AI 出行助手',
+    transactions: '交易管理' };
+const defaultTradeCapabilities = { demoPaymentsEnabled: false, transactionAdmin: false };
 const orderLabels = ['待支付', '已支付', '已取消', '已完成'];
 const art = ['woods', 'hills', 'lake'];
 const travelTimeZone = 'Asia/Shanghai';
@@ -109,10 +115,20 @@ async function refresh() {
         else anchor.removeAttribute('aria-current');
     });
     drawAccount(session);
+    if (!session) transactionNav.hidden = true;
     page.setAttribute('aria-busy', 'true');
     page.replaceChildren(node('p', { class: 'loading', role: 'status' }, '正在加载…'));
     try {
-        const content = await screens[screen](session, view.signal);
+        const capabilities = session
+            ? await request('orders/capabilities', { session, signal: view.signal }).catch(() => defaultTradeCapabilities)
+            : defaultTradeCapabilities;
+        if (view.signal.aborted) return;
+        transactionNav.hidden = !capabilities.transactionAdmin;
+        const content = screen === 'transactions' && !capabilities.transactionAdmin
+            ? node('div', { class: 'page-section' }, heading('交易管理'), session
+                ? empty('无法访问交易管理', '请使用具备交易管理权限的账号。')
+                : signInPrompt('登录后查看交易管理权限。'))
+            : await screens[screen](session, view.signal, capabilities);
         if (!view.signal.aborted) page.replaceChildren(content);
     } catch (error) {
         if (!view.signal.aborted) {
@@ -342,7 +358,7 @@ function confirmPetDelete(session, pet) {
         }));
 }
 
-async function showOrders(session, signal) {
+async function showOrders(session, signal, capabilities) {
     if (!session) return node('div', { class: 'page-section' }, heading('我的订单'),
         signInPrompt('登录后查看与管理自己的预约订单。'));
     const [firstPage, pets, routes] = await Promise.all([
@@ -385,30 +401,18 @@ async function showOrders(session, signal) {
                     node('p', {}, '订单 #' + order.id),
                     node('p', {}, [petNames.get(order.petId) || '宠物 #' + order.petId, date].filter(Boolean).join(' · ')),
                     period && node('p', {}, '出行场次（北京时间） ' + period),
-                    amount && node('p', {}, '成交金额 ' + amount)),
+                    amount && node('p', {}, '成交金额 ' + amount), paymentDeadline(order)),
                 node('span', { class: 'state ' + (pending ? 'pending' : order.orderStatus === 2 ? '' : 'positive') },
-                    orderLabels[order.orderStatus] || '未知状态'),
-                pending && node('div', { class: 'actions' },
-                    button('取消预约', () => confirmOrder(session, order, false), 'plain'),
-                    button('确认支付（演示）', () => confirmOrder(session, order, true)))));
+                    order.paymentPolicy === 'FREE' && order.orderStatus === 1 ? '已确认'
+                        : orderLabels[order.orderStatus] || '未知状态'),
+                orderTradeActions(order, session, capabilities, { showDialog, dialog, refresh, notify })));
         }
     }
     addOrders(firstPage);
-    return node('div', { class: 'page-section' }, heading('我的订单', '查看预约状态，管理待支付的订单。'),
+    return node('div', { class: 'page-section' }, heading('我的订单', '查看预约、支付和退款状态。',
+        button('刷新订单', refresh, 'plain')),
         firstPage.orders.length ? list : empty('还没有预约', '找到喜欢的路线后，可以在这里查看预约。', link('探索路线', '#routes', 'primary')),
         message, node('div', { class: 'more' }, loadMore));
-}
-
-function confirmOrder(session, order, pay) {
-    const title = pay ? '确认演示支付' : '取消预约';
-    showDialog(title, node('p', {}, pay ? '此操作会更新订单状态，不会产生真实扣款。' : '确认后将取消这笔预约。'),
-        form([], title, async () => {
-            const changed = await request('order/' + encodeURIComponent(order.id) + (pay ? '/pay' : '/cancel'),
-                { method: 'POST', session });
-            dialog.close();
-            refresh();
-            notify(changed === false ? '订单状态已变化，请查看最新状态。' : pay ? '支付状态已更新。' : '预约已取消。');
-        }));
 }
 
 async function showAssistant(session, signal) {

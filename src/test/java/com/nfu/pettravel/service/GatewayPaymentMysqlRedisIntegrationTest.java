@@ -1060,6 +1060,119 @@ class GatewayPaymentMysqlRedisIntegrationTest {
                 .andExpect(status().isConflict());
     }
 
+    @Test
+    void ownerCanRestoreCheckoutStatusAndOnlyTheCurrentAdminCanReadLedgers() throws Exception {
+        long order = newOrder();
+        String merchant = open(order);
+        mvc.perform(get(CHECKOUT, order).header("Authorization", bearer(OWNER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].merchantPaymentNo").value(merchant))
+                .andExpect(jsonPath("$.data[0].status").value("OPEN"));
+        mvc.perform(get(CHECKOUT, order).header("Authorization", bearer(OTHER)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/orders/capabilities").header("Authorization", bearer(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.demoPaymentsEnabled").value(false))
+                .andExpect(jsonPath("$.data.transactionAdmin").value(false));
+        for (String resource : List.of("payments", "refunds", "trade-exceptions", "trade-operations")) {
+            mvc.perform(get("/api/admin/" + resource).header("Authorization", bearer(OWNER)))
+                    .andExpect(status().isForbidden());
+        }
+        jdbc.update("UPDATE sys_user SET role_type = ? WHERE id = ?", UserRole.ADMIN.getCode(), OTHER);
+        mvc.perform(get("/api/orders/capabilities").header("Authorization", bearer(OTHER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.transactionAdmin").value(true));
+        mvc.perform(get("/api/admin/payments").param("orderId", Long.toString(order)).param("status", "OPEN")
+                        .header("Authorization", bearer(OTHER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].orderId").value(Long.toString(order)))
+                .andExpect(jsonPath("$.data.items[0].merchantPaymentNo").value(merchant))
+                .andExpect(jsonPath("$.data.items[0].requestHash").doesNotExist());
+        jdbc.update("UPDATE sys_user SET role_type = ? WHERE id = ?", UserRole.USER.getCode(), OTHER);
+        String staleAdmin = "Bearer " + jwt.generateToken(OTHER, "gateway-owner-" + OTHER, UserRole.ADMIN);
+        mvc.perform(get("/api/admin/payments").header("Authorization", staleAdmin))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void operatorRetriesOnlyRecoverableTradeWorkAndWritesAuditWithoutChangingFunds() throws Exception {
+        long order = newOrder();
+        String merchant = open(order);
+        Long operation = jdbc.queryForObject("""
+                SELECT id FROM trade_operation WHERE order_id = ? AND operation_type = 'PAYMENT_QUERY'
+                """, Long.class, order);
+        jdbc.update("""
+                UPDATE trade_operation SET status = 'FAILED', last_error_code = 'GATEWAY_RESULT_UNCERTAIN'
+                WHERE id = ?
+                """, operation);
+        String retryOperation = "/api/admin/trade-operations/{operationId}/retry";
+        mvc.perform(post(retryOperation, operation).header("Authorization", bearer(OWNER)))
+                .andExpect(status().isForbidden());
+        jdbc.update("UPDATE sys_user SET role_type = ? WHERE id = ?", UserRole.ADMIN.getCode(), OTHER);
+        mvc.perform(post(retryOperation, operation).header("Authorization", bearer(OTHER)))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT status FROM trade_operation WHERE id = ?", String.class, operation))
+                .isEqualTo("PENDING");
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM trade_action_audit WHERE order_id = ? AND actor_id = ? AND object_id = ?
+                """, Long.class, order, OTHER, operation)).isOne();
+
+        String body = "{\"test\":\"operator-review-amount-conflict\"}";
+        PaymentCommand wrong = new PaymentCommand(merchant, order, AMOUNT_MINOR + 1, "CNY");
+        stubWebhook(body, receipt("operator-review-amount-conflict", "SUCCEEDED", wrong, BOOKED));
+        postWebhook(body).andExpect(status().isOk());
+        worker.runOnce();
+        Long fact = jdbc.queryForObject("""
+                SELECT id FROM trade_fact_inbox WHERE fact_key = 'operator-review-amount-conflict'
+                """, Long.class);
+        mvc.perform(post("/api/admin/trade-facts/{factId}/retry", fact).header("Authorization", bearer(OTHER)))
+                .andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT status FROM trade_fact_inbox WHERE id = ?", String.class, fact))
+                .isEqualTo("FAILED");
+        assertOrder(order, OrderStatus.WAIT_PAY);
+        assertThat(countReleaseTasks(order)).isZero();
+        assertStocks(SESSION_CAPACITY - 1, ROUTE_CAPACITY);
+    }
+
+    @Test
+    void adminReplaysExhaustedRefundSettlementFromTheOriginalFactWithoutSendingNewRefund() throws Exception {
+        long order = newOrder();
+        confirmCaptureForRefundTest(order);
+        String refund = approveOrderRefundForTest(order, "review-exhausted-refund");
+        stubSuccessfulRefundForTest("recoverable-refund-fact");
+        jdbc.update("UPDATE route_session SET available_stock = total_stock WHERE id = ?", routeId);
+        worker.runOnce();
+        Long fact = jdbc.queryForObject("""
+                SELECT id FROM trade_fact_inbox WHERE fact_key = 'recoverable-refund-fact' AND retry_count = 1
+                """, Long.class);
+        jdbc.update("""
+                UPDATE trade_fact_inbox SET status = 'FAILED', retry_count = 8,
+                    last_error_code = 'REFUND_FACT_REVIEW_REQUIRED'
+                WHERE id = ?
+                """, fact);
+        jdbc.update("""
+                INSERT INTO trade_exception (id, order_id, payment_id, refund_id, fact_id, exception_type,
+                    dedupe_key, status, create_time_utc, update_time_utc)
+                SELECT 95, order_id, payment_id, id, ?, 'REFUND_FACT_REVIEW_REQUIRED',
+                    CONCAT('fact:', ?), 'MANUAL_REVIEW', create_time_utc, create_time_utc
+                FROM refund_order WHERE merchant_refund_no = ?
+                """, fact, fact, refund);
+        assertOrder(order, OrderStatus.PAID);
+        assertThat(countReleaseTasks(order)).isZero();
+
+        jdbc.update("UPDATE route_session SET available_stock = total_stock - 1 WHERE id = ?", routeId);
+        mvc.perform(post("/api/admin/trade-facts/{factId}/retry", fact).header("Authorization", bearer(OTHER)))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT status FROM trade_fact_inbox WHERE id = ?", String.class, fact))
+                .isEqualTo("PENDING");
+        worker.runOnce();
+
+        assertOrder(order, OrderStatus.CANCELLED);
+        assertThat(refundStatusForTest(refund)).isEqualTo("SUCCEEDED");
+        assertThat(countFacts("recoverable-refund-fact")).isOne();
+        assertThat(countReleaseTasks(order)).isOne();
+        verify(gateway, times(1)).requestRefund(any());
+        assertStocks(SESSION_CAPACITY, ROUTE_CAPACITY);
+    }
+
     private long newOrder() {
         return booking.book(OWNER, routeId, PET).orderId();
     }
