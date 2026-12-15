@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nfu.pettravel.ai.AiModelProperties;
 import com.nfu.pettravel.ai.AiToolRecommendationService;
 import jakarta.annotation.PreDestroy;
+import org.reactivestreams.Subscription;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -21,6 +22,7 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.nfu.pettravel.ai.assistant.AssistantHistory.Status;
 
@@ -107,7 +109,7 @@ class AssistantStream {
                 return;
             }
             var memory = new AssistantMemory(running.key.id(), historyWindow, question);
-            try (var output = chat.stream(memory, question).toStream(8)) {
+            try (var output = chat.stream(memory, question).doOnSubscribe(running::bindModel).toStream(8)) {
                 Iterator<String> chunks = output.iterator();
                 while (!running.closed.get() && chunks.hasNext()) {
                     running.delta(chunks.next());
@@ -183,6 +185,7 @@ class AssistantStream {
         private final Key key;
         private final SseEmitter emitter;
         private final AtomicBoolean closed = new AtomicBoolean();
+        private final AtomicReference<Subscription> model = new AtomicReference<>();
         private final StringBuilder buffer = new StringBuilder();
         private FutureTask<Void> worker;
         private ScheduledFuture<?> heartbeat;
@@ -196,6 +199,13 @@ class AssistantStream {
 
         private void send(String type, Object payload) throws IOException {
             event(emitter, type, payload);
+        }
+
+        private void bindModel(Subscription subscription) {
+            model.set(subscription);
+            if (closed.get() && model.compareAndSet(subscription, null)) {
+                subscription.cancel();
+            }
         }
 
         private void tool(AiToolRecommendationService.ToolProgress progress) {
@@ -248,8 +258,15 @@ class AssistantStream {
             if (timeout != null) {
                 timeout.cancel(false);
             }
-            if (cancelWork && worker != null) {
-                worker.cancel(true);
+            if (cancelWork) {
+                // 直接取消上游订阅，同时打断等候分片的 MVC 工作线程。
+                Subscription upstream = model.getAndSet(null);
+                if (upstream != null) {
+                    upstream.cancel();
+                }
+                if (worker != null) {
+                    worker.cancel(true);
+                }
             }
             AssistantHistory.Message result = null;
             try {

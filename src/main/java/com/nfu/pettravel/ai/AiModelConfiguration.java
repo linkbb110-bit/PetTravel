@@ -1,5 +1,6 @@
 package com.nfu.pettravel.ai;
 
+import io.netty.channel.ChannelOption;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
@@ -8,14 +9,19 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.http.client.ReactorResourceFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.client.reactive.JdkClientHttpConnector;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.netty.resources.ConnectionProvider;
+import reactor.netty.resources.LoopResources;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.function.Supplier;
@@ -46,10 +52,36 @@ public class AiModelConfiguration {
     }
 
     static ChatModel createModel(AiModelProperties properties, String key, Supplier<Duration> remainingBudget) {
+        HttpClient transport = providerHttpClient(properties);
+        return chatModel(properties, key, WebClient.builder().clientConnector(new JdkClientHttpConnector(transport)),
+                providerRestClient(properties, remainingBudget, transport));
+    }
+
+    @Lazy
+    @Bean("assistantModelResources")
+    ReactorResourceFactory assistantModelResources() {
+        ReactorResourceFactory resources = new ReactorResourceFactory();
+        resources.setUseGlobalResources(false);
+        resources.setConnectionProviderSupplier(() -> ConnectionProvider.create("assistant-model", 4));
+        resources.setLoopResourcesSupplier(() -> LoopResources.create("assistant-model", 2, true));
+        resources.setShutdownQuietPeriod(Duration.ZERO);
+        resources.setShutdownTimeout(Duration.ofSeconds(2));
+        return resources;
+    }
+
+    public static ChatModel createStreamingModel(AiModelProperties properties, String key, ReactorResourceFactory resources) {
+        // JDK WebClient 响应缓存可能持续消耗已取消的正文。流式请求使用可传播取消的独立连接池。
+        var connector = new ReactorClientHttpConnector(resources, client -> client.followRedirect(false)
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, Math.toIntExact(properties.connectTimeout().toMillis())));
+        return chatModel(properties, key, WebClient.builder().clientConnector(connector),
+                providerRestClient(properties, properties::httpTimeout));
+    }
+
+    private static ChatModel chatModel(AiModelProperties properties, String key,
+                                       WebClient.Builder streaming, RestClient.Builder request) {
         OpenAiApi api = OpenAiApi.builder().baseUrl(properties.baseUrl()).apiKey(key)
-                .completionsPath(properties.completionsPath())
-                .webClientBuilder(WebClient.builder().clientConnector(new JdkClientHttpConnector(providerHttpClient(properties))))
-                .restClientBuilder(providerRestClient(properties, remainingBudget)).build();
+                .completionsPath(properties.completionsPath()).webClientBuilder(streaming)
+                .restClientBuilder(request).build();
         return OpenAiChatModel.builder().openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder().model(properties.model()).temperature(0.0)
                         .maxTokens(256).internalToolExecutionEnabled(false).build())
@@ -57,7 +89,11 @@ public class AiModelConfiguration {
     }
 
     public static RestClient.Builder providerRestClient(AiModelProperties properties, Supplier<Duration> remainingBudget) {
-        HttpClient client = providerHttpClient(properties);
+        return providerRestClient(properties, remainingBudget, providerHttpClient(properties));
+    }
+
+    private static RestClient.Builder providerRestClient(
+            AiModelProperties properties, Supplier<Duration> remainingBudget, HttpClient client) {
         return RestClient.builder()
                 .requestFactory((uri, method) -> {
                     Duration remaining = remainingBudget.get();

@@ -89,7 +89,12 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
     const stop = button('停止生成', stopTurn);
     const regenerate = button('重新生成', () => run(rows.findLast(row => row.role === 'USER')?.content), 'plain');
     const composer = node('form', { class: 'assistant-composer' }, box, node('div', { class: 'assistant-actions' }, regenerate, stop, send));
-    const network = () => { if (!navigator.onLine) inform('网络已断开。'); controls(); };
+    const offlineMessage = '网络已断开。';
+    const network = () => {
+        if (!navigator.onLine) inform(offlineMessage);
+        else if (status.textContent === offlineMessage) inform();
+        controls();
+    };
     window.addEventListener('online', network, { signal });
     window.addEventListener('offline', network, { signal });
     signal.addEventListener('abort', () => flight?.controller.abort(), { once: true });
@@ -267,7 +272,7 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
         const controller = new AbortController();
         const id = selected.id;
         const requestId = crypto.randomUUID();
-        flight = { controller, id, requestId };
+        flight = { controller, id, requestId, accepted: false };
         const saved = [...rows];
         const answer = { requestId, role: 'ASSISTANT', status: 'GENERATING', content: '' };
         const live = {};
@@ -292,7 +297,10 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
                 throw new Error(problem?.message || '暂时无法发送消息。');
             }
             await readAssistantEvents(response.body, (event, value) => {
-                if (event === 'started') accepted = true;
+                if (event === 'started') {
+                    accepted = true;
+                    flight.accepted = true;
+                }
                 if (event === 'delta') answer.content += value.text;
                 if (event === 'tool') inform((toolNames[value.name] ?? '读取资料')
                     + (value.status === 'STARTED' ? '…' : '完成'));
@@ -312,7 +320,10 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
         } catch (error) {
             if (!signal.aborted) {
                 if (!accepted && !controller.signal.aborted) { rows = saved; box.value = text; }
-                else if (answer.status === 'GENERATING') { answer.status = 'CANCELLED'; answer.error = 'DISCONNECTED'; }
+                else if (answer.status === 'GENERATING') {
+                    answer.status = 'CANCELLED';
+                    answer.error = flight.stopped ? 'STOPPED' : 'DISCONNECTED';
+                }
                 if (!controller.signal.aborted) inform(error.message || '连接已中断。');
             }
         } finally {
@@ -322,6 +333,12 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
     }
 
     async function stopTurn() {
+        if (flight && !flight.accepted) {
+            flight.stopped = true;
+            flight.controller.abort();
+            inform('已停止生成。');
+            return;
+        }
         const target = flight ?? { id: selected?.id, requestId: pending()?.requestId };
         if (!target.requestId) return;
         stop.disabled = true;

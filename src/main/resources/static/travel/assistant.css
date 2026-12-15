@@ -64,6 +64,8 @@
     .assistant-chat-header { min-height: 53px; padding: 6px 9px; }
     .assistant-timeline { height: clamp(245px, 42vh, 480px); }
     .assistant-message { max-width: 96%; }
+    .assistant-cards .route-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+    .assistant-cards .route-actions { width: 100%; justify-content: space-between; }
     .assistant-empty { padding-block: 27px; }
     .assistant-composer { margin: 0 8px 8px; }
 }

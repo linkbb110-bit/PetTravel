@@ -14,6 +14,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
@@ -37,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(classes = PetTravelApplication.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ExternalRedisMysqlInventoryIntegrationTest {
     private static final long ROUTE_ID = 88L;
     private static final int STOCK = 100;
@@ -68,6 +70,7 @@ class ExternalRedisMysqlInventoryIntegrationTest {
         registry.add("pettravel.order.timeout-scan-initial-delay", () -> "3600000");
         registry.add("pettravel.inventory.recovery-initial-delay", () -> "3600000");
     }
+
     @Autowired
     private StringRedisTemplate redisTemplate;
     @Autowired

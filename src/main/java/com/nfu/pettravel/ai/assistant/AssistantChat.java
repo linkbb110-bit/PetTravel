@@ -8,6 +8,8 @@ import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.client.ReactorResourceFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
@@ -23,11 +25,14 @@ class AssistantChat {
             """;
     private final AiModelProperties configuration;
     private final ObjectProvider<ChatModel> models;
+    private final ObjectProvider<ReactorResourceFactory> resources;
     private volatile ChatModel providerModel;
 
-    AssistantChat(AiModelProperties configuration, ObjectProvider<ChatModel> models) {
+    AssistantChat(AiModelProperties configuration, ObjectProvider<ChatModel> models,
+                  @Qualifier("assistantModelResources") ObjectProvider<ReactorResourceFactory> resources) {
         this.configuration = configuration;
         this.models = models;
+        this.resources = resources;
     }
 
     Flux<String> stream(AssistantMemory memory, String question) {
@@ -50,7 +55,7 @@ class AssistantChat {
         if (providerModel == null && StringUtils.hasText(configuration.model())) {
             String key = System.getenv("PETTRAVEL_AI_API_KEY");
             if (StringUtils.hasText(key)) {
-                providerModel = AiModelConfiguration.createModel(configuration, key);
+                providerModel = AiModelConfiguration.createStreamingModel(configuration, key, resources.getObject());
             }
         }
         return providerModel;
