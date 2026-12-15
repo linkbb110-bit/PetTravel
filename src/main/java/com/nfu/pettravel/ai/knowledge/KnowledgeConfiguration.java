@@ -18,7 +18,7 @@ import org.springframework.util.StringUtils;
 
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(KnowledgeProperties.class)
-class KnowledgeConfiguration {
+public class KnowledgeConfiguration {
     @Bean
     KnowledgeService knowledgeService(KnowledgeCorpus corpus, KnowledgeProperties properties, AiModelProperties ai,
                                       ObjectProvider<ChatModel> chats, ObjectProvider<EmbeddingModel> embeddings, AiMetrics metrics) {
@@ -47,7 +47,7 @@ class KnowledgeConfiguration {
         return new KnowledgeService(retriever, chat, ai.requestTimeout(), metrics);
     }
 
-    static EmbeddingModel createEmbedding(AiModelProperties ai, KnowledgeProperties properties, String key) {
+    public static EmbeddingModel createEmbedding(AiModelProperties ai, KnowledgeProperties properties, String key) {
         OpenAiApi api = OpenAiApi.builder().baseUrl(embeddingBaseUrl(ai, properties)).apiKey(key)
                 .embeddingsPath(properties.embeddingsPath())
                 .restClientBuilder(AiModelConfiguration.providerRestClient(ai, ai::httpTimeout)).build();
@@ -56,11 +56,11 @@ class KnowledgeConfiguration {
                 RetryTemplate.builder().maxAttempts(1).noBackoff().build());
     }
 
-    private static String embeddingBaseUrl(AiModelProperties ai, KnowledgeProperties properties) {
+    public static String embeddingBaseUrl(AiModelProperties ai, KnowledgeProperties properties) {
         return StringUtils.hasText(properties.embeddingBaseUrl()) ? properties.embeddingBaseUrl() : ai.baseUrl();
     }
 
-    static String embeddingKey(String embeddingBase, String chatBase, String dedicatedKey, String chatKey) {
+    public static String embeddingKey(String embeddingBase, String chatBase, String dedicatedKey, String chatKey) {
         if (StringUtils.hasText(dedicatedKey)) return dedicatedKey;
         return embeddingBase.equals(chatBase) ? chatKey : null;
     }

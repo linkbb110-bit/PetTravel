@@ -26,7 +26,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 @Component
-final class KnowledgeCorpus {
+public final class KnowledgeCorpus {
     private static final int MAX_FILES = 24;
     private static final int MAX_BYTES = 16_384;
     private static final int MAX_CHUNKS = 120;
@@ -99,7 +99,7 @@ final class KnowledgeCorpus {
         return List.copyOf(chunks);
     }
 
-    private List<String> splitBody(String body) {
+    public List<String> splitBody(String body) {
         var passages = splitter.split(List.of(new Document(body))).stream()
                 .map(document -> document.getText().strip()).filter(text -> !text.isBlank()).toList();
         if (preservesBody(body, passages)) return passages;

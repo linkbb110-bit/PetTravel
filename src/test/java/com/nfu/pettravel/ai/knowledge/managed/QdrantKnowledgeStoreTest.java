@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class QdrantKnowledgeStoreTest {
     @Container
     static final GenericContainer<?> QDRANT = new GenericContainer<>("qdrant/qdrant:v1.16.3")
-            .withExposedPorts(6333).waitingFor(Wait.forHttp("/readyz"));
+            .withExposedPorts(6333).withEnv("QDRANT__TELEMETRY_DISABLED", "true").waitingFor(Wait.forHttp("/readyz"));
 
     @Test
     void filtersPersistsAndDeletesByExactVersion() {
