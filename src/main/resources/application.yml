@@ -38,6 +38,15 @@ pettravel:
       similarity-threshold: ${PETTRAVEL_AI_KNOWLEDGE_THRESHOLD:0.65}
       index-file: ${PETTRAVEL_AI_KNOWLEDGE_INDEX_FILE:}
       warmup: ${PETTRAVEL_AI_KNOWLEDGE_WARMUP:false}
+      managed:
+        enabled: ${PETTRAVEL_KB_ENABLED:false}
+        qdrant-url: ${PETTRAVEL_KB_QDRANT_URL:http://127.0.0.1:16334}
+        directory: ${PETTRAVEL_KB_FILES:.local/knowledge-files}
+        deterministic: ${PETTRAVEL_KB_DETERMINISTIC:true}
+        embedding-revision: ${PETTRAVEL_KB_EMBEDDING_REVISION:}
+        deterministic-dimensions: ${PETTRAVEL_KB_FIXTURE_DIMENSIONS:192}
+        top-k: ${PETTRAVEL_KB_TOP_K:4}
+        similarity-threshold: ${PETTRAVEL_KB_THRESHOLD:0.45}
   jwt:
     secret: ${JWT_SECRET}
     expiration: ${JWT_EXPIRATION:7d}
