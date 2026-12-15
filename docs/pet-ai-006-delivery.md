@@ -131,7 +131,7 @@ sequenceDiagram
 | --- | --- | --- |
 | Embedding 批次 RED | 1 项失败。模拟供应商拒绝旧实现的 16 条请求 | `embedding-red.log` |
 | AI 专项 GREEN | 41 项通过，含 27 条既有中文评测、索引、Embedding 和工具协议 | `embedding-green.log` |
-| Java 17 全量 `mvnw.cmd -o -B -ntp clean test` | 353 项执行，0 失败、0 错误、0 跳过。原 352 项按类名和用例名对照保留 | `ai006-full.log`、`baseline-cases.txt` |
+| Java 17 全量 `mvnw.cmd -o -B -ntp clean test` | 两次均执行 353 项，0 失败、0 错误、0 跳过。原 352 项按类名和用例名对照保留 | `ai006-full.log`、`ai006-repeat-full.log`、`baseline-cases.txt` |
 | 容器门禁 | 99 项真实 MySQL / Redis 集成，11 项真实 MySQL 迁移 | `container-gate.txt` |
 | 评测器 RED → GREEN | 先复现业务响应缺少模型调用仍得分以及接线检查转发上游。修复后 8 项离线与回环测试通过 | `rehearsal-red.log`、`rehearsal-green.log` |
 | 本机端到端演练 | 20/20 通过。使用真实 Spring Boot、MySQL 8.4、Redis 7.4 和本机脚本模型，实际发起 17 次本机 Chat 和 9 次本机 Embedding，另有两次接线检查由计量器直接拦截 | `rehearsal-results.json`、`rehearsal-app.log` |
@@ -146,6 +146,7 @@ sequenceDiagram
 ### 遗留风险
 
 - 真实供应商的响应耗时、工具参数准确率、中文检索质量以及实际结算金额仍等模型授权和账号配置。
+- 第二次全量测试完成断言后，Surefire 在子 JVM 退出等待超过 30 秒时强制回收。同期日志显示容器数据源连接失效，具体关停时序仍待定位。此次 Maven 仍返回成功，353 份用例记录均无失败、错误或跳过。
 - 相似度阈值和 Top-K 当前沿用基线。需要按真实样本量评估拒答误差后再调参。
 - 线上模型可能更新别名背后的向量行为。切换显式模型或工作空间后使用新的缓存目录，并重新评测。
 - 模型拒答、空响应和供应商限流会影响可用性。渠道实际已经接收的超时请求可能有费用。
