@@ -14,6 +14,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -51,7 +52,7 @@ public class RouteSessionAvailability {
      * @return 当前 MySQL 可预约场次快照
      */
     public List<RouteSession> findAvailable(Long routeId, LocalDate date, BigDecimal maximumPrice, int limit) {
-        return queryAvailable(routeId, date, maximumPrice, null, limit);
+        return queryAvailable(routeId, date, date, maximumPrice, null, null, null, null, limit);
     }
 
     /**
@@ -64,11 +65,17 @@ public class RouteSessionAvailability {
      * @return 过滤冲突预约后的候选场次
      */
     public List<RouteSession> findAvailableForPet(long petId, LocalDate date, BigDecimal maximumPrice, int limit) {
-        return queryAvailable(null, date, maximumPrice, petId, limit);
+        return queryAvailable(null, date, date, maximumPrice, petId, null, null, null, limit);
     }
 
-    private List<RouteSession> queryAvailable(
-            Long routeId, LocalDate date, BigDecimal maximumPrice, Long petId, int limit) {
+    /** 查询已验证宠物的场次。地区以路线标题匹配，开始与结束时段使用中国标准时间。 */
+    public List<RouteSession> findAvailableForTrip(long petId, LocalDate date, LocalDate endDate,
+            BigDecimal budget, LocalTime from, LocalTime until, String region, int limit) {
+        return queryAvailable(null, date, endDate, budget, petId, from, until, region, limit);
+    }
+
+    private List<RouteSession> queryAvailable(Long routeId, LocalDate date, LocalDate endDate,
+            BigDecimal maximumPrice, Long petId, LocalTime from, LocalTime until, String region, int limit) {
         if (date != null && (date.getYear() < 1000 || date.getYear() >= 9999)) {
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT, "出发日期超出支持范围");
         }
@@ -77,7 +84,7 @@ public class RouteSessionAvailability {
         }
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
         LocalDateTime dayStart = date == null ? null : atStartOfDayUtc(date);
-        LocalDateTime nextDay = date == null ? null : atStartOfDayUtc(date.plusDays(1));
+        LocalDateTime nextDay = date == null ? null : atStartOfDayUtc(endDate.plusDays(1));
         return sessionMapper.selectList(Wrappers.<RouteSession>lambdaQuery()
                 .eq(routeId != null, RouteSession::getRouteId, routeId)
                 .inSql(RouteSession::getRouteId, "SELECT id FROM camp_route WHERE status = 1 AND is_deleted = 0")
@@ -89,6 +96,15 @@ public class RouteSessionAvailability {
                 .ge(date != null, RouteSession::getStartsAt, dayStart)
                 .lt(date != null, RouteSession::getStartsAt, nextDay)
                 .le(maximumPrice != null, RouteSession::getPrice, maximumPrice)
+                .apply(from != null, "TIME(DATE_ADD(starts_at, INTERVAL 8 HOUR)) >= {0}", from)
+                .apply(until != null, """
+                        DATE(DATE_ADD(starts_at, INTERVAL 8 HOUR)) = DATE(DATE_ADD(ends_at, INTERVAL 8 HOUR))
+                        AND TIME(DATE_ADD(ends_at, INTERVAL 8 HOUR)) <= {0}
+                        """, until)
+                .apply(region != null, """
+                        EXISTS (SELECT 1 FROM camp_route r WHERE r.id=route_session.route_id
+                                AND LOCATE({0}, r.title)>0)
+                        """, region)
                 // 先按与预约一致的半开时段过滤，再截取候选。历史路线订单没有场次时段。
                 .apply(petId != null, """
                         NOT EXISTS (

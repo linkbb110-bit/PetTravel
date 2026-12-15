@@ -21,7 +21,7 @@ final class AgentTypes {
         OFFERED, CLAIMED, BOOKED, REVOKED, EXPIRED, STALE
     }
 
-    record Requirements(LocalDate date, LocalTime from, LocalTime until, BigDecimal budget,
+    record Requirements(LocalDate date, LocalDate endDate, LocalTime from, LocalTime until, BigDecimal budget,
                         String petId, String region, String preference, String knowledgeQuestion) {
     }
 

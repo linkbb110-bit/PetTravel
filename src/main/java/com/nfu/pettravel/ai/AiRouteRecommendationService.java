@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -121,6 +122,30 @@ public class AiRouteRecommendationService {
 
     private List<Route> findSessionCandidates(BigDecimal budget, long petId, LocalDate date) {
         List<RouteSession> sessions = sessionAvailability.findAvailableForPet(petId, date, budget, CANDIDATE_LIMIT);
+        return sessionRoutes(sessions);
+    }
+
+    @Transactional(readOnly = true, timeout = 2)
+    public List<Route> findTripCandidates(long petId, LocalDate date, LocalDate endDate, BigDecimal budget,
+                                        LocalTime from, LocalTime until, String region) {
+        return sessionRoutes(sessionAvailability.findAvailableForTrip(petId, date, endDate,
+                budget, from, until, region, CANDIDATE_LIMIT));
+    }
+
+    /** 模型只可从现有组合白名单排序。非法结果与模型故障均使用服务端排序。 */
+    public List<Route> rankTripCandidates(String preference, List<Route> candidates) {
+        if (!model.available() || candidates.isEmpty()) {
+            return candidates;
+        }
+        try {
+            String payload = JSON.writeValueAsString(Map.of("preference", preference, "candidates", candidates));
+            return validateOutput(model.rank(payload, true), candidates);
+        } catch (JsonProcessingException | RuntimeException invalid) {
+            return candidates;
+        }
+    }
+
+    private List<Route> sessionRoutes(List<RouteSession> sessions) {
         if (sessions.isEmpty()) {
             return List.of();
         }
