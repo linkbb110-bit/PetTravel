@@ -1,6 +1,7 @@
 import { currentSession, request, saveSession } from './api.js';
 import { readAssistantEvents, safeAssistantUrl } from './assistant-protocol.js';
 import { button, field, form, heading, input, node } from './ui.js';
+import { citationItem } from './knowledge-view.js';
 
 const base = 'ai/assistant/conversations';
 const errors = {
@@ -135,11 +136,7 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
     function message(row) {
         const person = row.role === 'USER';
         const details = storedDetails(row.details);
-        const references = (details.citations ?? []).map(source => {
-            const url = safeAssistantUrl(source.sourceUrl);
-            const label = source.title + ' · ' + source.documentId;
-            return node('li', {}, url ? node('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, label) : label);
-        });
+        const references = (details.citations ?? []).map(source => citationItem(source, { session, signal, showDialog }));
         return node('article', { class: 'assistant-message ' + (person ? 'assistant-user' : 'assistant-reply') },
             node('strong', { class: 'assistant-author' }, person ? '你' : '出行助手'),
             node('div', { class: 'assistant-text' }, ...(person ? [node('p', {}, row.content)]

@@ -3,6 +3,8 @@ import { button, empty, field, form, heading, input, link, node, option, price }
 import { orderTradeActions, paymentDeadline } from './trade.js';
 import { showTradeAdmin } from './trade-admin.js';
 import { assistantPage } from './assistant.js';
+import { knowledgeAdminPage } from './knowledge-admin.js';
+import { citationItem } from './knowledge-view.js';
 
 const page = document.querySelector('#page');
 const hero = document.querySelector('#hero');
@@ -12,10 +14,11 @@ const dialogTitle = document.querySelector('#dialog-title');
 const dialogBody = document.querySelector('#dialog-body');
 const notice = document.querySelector('#notice');
 const transactionNav = document.querySelector('[data-screen="transactions"]');
+const knowledgeNav = document.querySelector('[data-screen="knowledge"]');
 const screens = { routes: showRoutes, pets: showPets, orders: showOrders, assistant: showAssistant,
-    transactions: showTradeAdmin };
+    transactions: showTradeAdmin, knowledge: showKnowledgeAdmin };
 const titles = { routes: '探索路线', pets: '我的宠物', orders: '我的订单', assistant: 'AI 出行助手',
-    transactions: '交易管理' };
+    transactions: '交易管理', knowledge: '知识库管理' };
 const defaultTradeCapabilities = { demoPaymentsEnabled: false, transactionAdmin: false };
 const orderLabels = ['待支付', '已支付', '已取消', '已完成'];
 const art = ['woods', 'hills', 'lake'];
@@ -116,7 +119,10 @@ async function refresh() {
         else anchor.removeAttribute('aria-current');
     });
     drawAccount(session);
-    if (!session) transactionNav.hidden = true;
+    if (!session) {
+        transactionNav.hidden = true;
+        knowledgeNav.hidden = true;
+    }
     page.setAttribute('aria-busy', 'true');
     page.replaceChildren(node('p', { class: 'loading', role: 'status' }, '正在加载…'));
     try {
@@ -125,6 +131,7 @@ async function refresh() {
             : defaultTradeCapabilities;
         if (view.signal.aborted) return;
         transactionNav.hidden = !capabilities.transactionAdmin;
+        knowledgeNav.hidden = !capabilities.transactionAdmin;
         const content = screen === 'transactions' && !capabilities.transactionAdmin
             ? node('div', { class: 'page-section' }, heading('交易管理'), session
                 ? empty('无法访问交易管理', '请使用具备交易管理权限的账号。')
@@ -438,6 +445,14 @@ async function showAssistant(session, signal) {
     return node('div', {}, conversation, quick);
 }
 
+async function showKnowledgeAdmin(session, signal, capabilities) {
+    if (!session) return node('div', { class: 'page-section' }, heading('知识库管理'),
+        signInPrompt('登录后验证知识库管理权限。'));
+    if (!capabilities.transactionAdmin) return node('div', { class: 'page-section' }, heading('知识库管理'),
+        empty('当前账号无法管理知识库', '请使用知识库管理员账号。'));
+    return knowledgeAdminPage(session, signal, { showDialog, closeDialog: () => dialog.close() });
+}
+
 async function showSingleRequest(session, signal) {
     const pets = await request('pets', { session, signal });
     const recommendation = node('div', { class: 'ai-result', 'aria-live': 'polite' });
@@ -478,28 +493,13 @@ async function showSingleRequest(session, signal) {
             : '知识问答暂不可用，请稍后重试。');
         answer.append(node('p', { class: result.mode === 'ANSWERED' ? 'answer' : 'info' }, message));
         if (result.mode === 'ANSWERED' && result.sources.length) {
-            const sources = result.sources.map(citation => {
-                const text = citation.title + ' · ' + citation.documentId;
-                const destination = safeSourceUrl(citation.sourceUrl);
-                return node('li', {}, destination
-                    ? node('a', { href: destination, target: '_blank', rel: 'noopener noreferrer' }, text)
-                    : text);
-            });
+            const sources = result.sources.map(citation => citationItem(citation, { session, signal, showDialog }));
             answer.append(node('h3', {}, '引用来源'), node('ul', { class: 'sources' }, ...sources));
         }
     });
     return node('div', { class: 'page-section' }, node('div', { class: 'ai-grid' },
         node('section', { class: 'panel' }, node('h2', {}, '路线推荐'), recommendForm, recommendation),
         node('section', { class: 'panel' }, node('h2', {}, '知识问答'), questionForm, answer)));
-}
-
-function safeSourceUrl(source) {
-    try {
-        const url = new URL(source);
-        return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
-    } catch {
-        return null;
-    }
 }
 
 window.addEventListener('hashchange', refresh);

@@ -22,15 +22,16 @@ export function decodeResponse(source) {
 
 export async function request(path, { method = 'GET', body, session, signal, idempotencyKey } = {}) {
     const headers = { Accept: 'application/json' };
+    const multipart = body instanceof FormData;
     if (session) headers.Authorization = 'Bearer ' + session.token;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     let response;
     try {
         response = await fetch('/api/' + path, {
             method,
             headers,
-            body: body === undefined ? undefined : JSON.stringify(body),
+            body: body === undefined || multipart ? body : JSON.stringify(body),
             cache: 'no-store',
             signal
         });
