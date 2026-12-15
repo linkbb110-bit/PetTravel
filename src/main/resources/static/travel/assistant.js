@@ -2,6 +2,7 @@ import { currentSession, request, saveSession } from './api.js';
 import { readAssistantEvents, safeAssistantUrl } from './assistant-protocol.js';
 import { button, field, form, heading, input, node } from './ui.js';
 import { citationItem } from './knowledge-view.js';
+import { agentPanel } from './agent.js';
 
 const base = 'ai/assistant/conversations';
 const errors = {
@@ -70,6 +71,7 @@ function storedDetails(raw) {
 
 export async function assistantPage(session, signal, { routeCard, showDialog, closeDialog }) {
     let conversations = await request(base, { session, signal });
+    const agent = agentPanel({ session, signal, showDialog, closeDialog });
     let selected;
     let pageBefore;
     let rows = [];
@@ -163,6 +165,7 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
     async function load(row) {
         const generation = ++revision;
         selected = row;
+        void agent.selectConversation(row?.id);
         rows = [];
         pageBefore = null;
         title.textContent = row?.title ?? '新对话';
@@ -358,5 +361,5 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
                 node('h2', {}, '历史会话'), list),
             node('section', { class: 'assistant-chat', 'aria-label': '当前对话' },
                 node('header', { class: 'assistant-chat-header' }, title, node('div', { class: 'assistant-actions' }, rename, remove)),
-                node('div', { class: 'assistant-older' }, older), timeline, status, composer)));
+                node('div', { class: 'assistant-older' }, older), timeline, status, composer, agent.shell)));
 }

@@ -54,6 +54,21 @@
 .assistant-composer .button { min-height: 36px; padding: 6px 12px; }
 .assistant-quick { margin: 0 auto 26px; width: min(1120px, 100%); color: var(--muted); }
 .assistant-quick > summary { cursor: pointer; }
+.agent-panel { margin: 0 14px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--pale); }
+.agent-panel > summary { cursor: pointer; color: var(--accent-dark); padding: 12px; font-weight: 700; }
+.agent-workspace { display: grid; gap: 12px; padding: 0 12px 12px; min-width: 0; }
+.agent-workspace .assistant-status { margin: 0; min-height: 0; }
+.agent-workspace textarea { width: 100%; min-width: 0; resize: vertical; }
+.agent-result, .agent-card { display: grid; gap: 8px; min-width: 0; }
+.agent-goal, .agent-steps { overflow-wrap: anywhere; margin: 0; }
+.agent-steps { padding-left: 20px; color: var(--muted); font-size: .88rem; }
+.agent-card { border: 1px solid var(--line); padding: 14px; border-radius: 14px; background: white; }
+.agent-card-title { display: flex; gap: 8px; justify-content: space-between; align-items: start; flex-wrap: wrap; }
+.agent-card-title h3, .agent-card p { margin: 0; overflow-wrap: anywhere; }
+.agent-state { background: var(--mint); color: var(--accent-dark); border-radius: 8px; padding: 4px 8px; font-size: .84rem; }
+.agent-facts { display: grid; grid-template-columns: minmax(96px, 1fr) minmax(0, 2fr); gap: 6px 12px; margin: 0; }
+.agent-facts dt { color: var(--muted); }
+.agent-facts dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 700px) {
     .assistant-layout { grid-template-columns: minmax(0, 1fr); }
     .assistant-history { border-right: 0; border-bottom: 1px solid var(--line); padding: 10px 12px; }
@@ -68,4 +83,6 @@
     .assistant-cards .route-actions { width: 100%; justify-content: space-between; }
     .assistant-empty { padding-block: 27px; }
     .assistant-composer { margin: 0 8px 8px; }
+    .agent-panel { margin: 0 8px 8px; }
+    .agent-facts { font-size: .9rem; }
 }

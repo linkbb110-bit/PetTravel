@@ -1,6 +1,6 @@
 import { decodeResponse } from './api.js';
 
-const eventNames = new Set(['started', 'delta', 'tool', 'citation', 'routes', 'error', 'done']);
+const eventNames = new Set(['started', 'delta', 'tool', 'citation', 'routes', 'error', 'agent', 'done']);
 
 export function safeAssistantUrl(value) {
     try {

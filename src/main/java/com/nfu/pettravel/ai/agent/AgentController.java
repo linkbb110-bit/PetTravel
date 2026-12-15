@@ -14,6 +14,9 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -31,10 +34,13 @@ class AgentController {
 
     private final AgentConfirmation confirmation;
 
-    AgentController(AgentStore store, AgentWorkflow workflow, AgentConfirmation confirmation) {
+    private final AgentEvents events;
+
+    AgentController(AgentStore store, AgentWorkflow workflow, AgentConfirmation confirmation, AgentEvents events) {
         this.store = store;
         this.workflow = workflow;
         this.confirmation = confirmation;
+        this.events = events;
     }
 
     @PostMapping
@@ -69,6 +75,15 @@ class AgentController {
         long owner = owner();
         checked(owner, conversation, id);
         return ApiResponse.success(store.cancel(owner, id.toString(), request.revision()));
+    }
+
+    @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    ResponseEntity<SseEmitter> events(@PathVariable UUID conversation, @PathVariable UUID id) {
+        long owner = owner();
+        View first = confirmation.status(owner, checked(owner, conversation, id));
+        return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
+                .header("Cache-Control", "no-store").header("X-Accel-Buffering", "no")
+                .body(events.stream(first, () -> confirmation.status(owner, checked(owner, conversation, id))));
     }
 
     @PostMapping("/{id}/confirm")

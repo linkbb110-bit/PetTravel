@@ -52,6 +52,19 @@ public class AppointmentOrderController {
         return ApiResponse.success(new OrderPage(visible, nextBefore));
     }
 
+    @GetMapping("/{orderId}")
+    public ApiResponse<OwnedOrder> detail(@PathVariable @Positive long orderId) {
+        AppointmentOrder order = orderService.lambdaQuery()
+                .eq(AppointmentOrder::getId, orderId)
+                .eq(AppointmentOrder::getUserId, currentUserId())
+                .eq(AppointmentOrder::getIsDeleted, 0)
+                .one();
+        if (order == null) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+        }
+        return ApiResponse.success(OwnedOrder.from(order));
+    }
+
     @PostMapping("/{orderId}/pay")
     public ApiResponse<Void> pay(@PathVariable @Positive long orderId) {
         orderService.pay(orderId, currentUserId());
