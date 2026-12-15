@@ -25,15 +25,22 @@ import java.util.UUID;
 class KnowledgeAdminController {
     private final KnowledgeCatalog catalog;
     private final QdrantKnowledgeStore vectors;
+    private final ManagedRetrieval retrieval;
 
-    KnowledgeAdminController(KnowledgeCatalog catalog, QdrantKnowledgeStore vectors) {
+    KnowledgeAdminController(KnowledgeCatalog catalog, QdrantKnowledgeStore vectors, ManagedRetrieval retrieval) {
         this.catalog = catalog;
         this.vectors = vectors;
+        this.retrieval = retrieval;
     }
 
     @GetMapping("/health")
     ApiResponse<Map<String, Boolean>> health() {
         return ApiResponse.success(Map.of("qdrant", vectors.healthy()));
+    }
+
+    @PostMapping("/debug")
+    ApiResponse<ManagedRetrieval.Debug> debug(@Valid @RequestBody Search request) {
+        return ApiResponse.success(retrieval.debug(request.question(), request.book(), true));
     }
 
     @GetMapping("/books")
@@ -114,4 +121,5 @@ class KnowledgeAdminController {
 
     record Book(@NotBlank @Size(max = 100) String name, @NotNull KnowledgeCatalog.Visibility visibility) { }
     record Visibility(@NotNull KnowledgeCatalog.Visibility visibility) { }
+    record Search(@NotBlank @Size(max = 500) String question, UUID book) { }
 }

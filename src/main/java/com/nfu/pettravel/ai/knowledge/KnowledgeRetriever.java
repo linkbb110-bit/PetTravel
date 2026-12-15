@@ -6,6 +6,10 @@ import java.io.IOException;
 import java.util.List;
 
 /** Supplies a bounded set of evidence for this question. */
-interface KnowledgeRetriever {
+public interface KnowledgeRetriever {
     List<Document> retrieve(String question) throws IOException, InterruptedException;
+
+    default boolean stillVisible(List<String> ids) {
+        return true;
+    }
 }

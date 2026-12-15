@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Testcontainers
 class KnowledgeIndexContainersTest {
@@ -113,6 +114,60 @@ class KnowledgeIndexContainersTest {
                 """, upload.version().toString());
         assertThat(f.worker().indexOne()).isTrue();
         assertThat(job(f, upload).get("state")).isEqualTo("READY");
+    }
+
+    @Test
+    void chineseHybridSearchAndReferencesRecheckActiveVisibility() {
+        var f = fixture();
+        var upload = upload(f, null, "装备清单包括饮水、携宠用品和牵引绳。");
+        f.worker().indexOne();
+        var settings = new ManagedKnowledgeProperties(true, URI.create("http://127.0.0.1"), directory,
+                true, "", 192, 4, .15);
+        var reader = new ManagedRetrieval(f.jdbc(), f.vectors(), f.embedding(), settings, null);
+        assertThat(reader.debug("装备清单饮水", f.book(), false).hits()).isEmpty();
+        f.catalog().publish(801, upload.document(), upload.version());
+        var hits = reader.debug("装备清单饮水", f.book(), false).hits();
+        assertThat(hits).hasSize(1);
+        assertThat(hits.get(0).keywordMatches()).isGreaterThanOrEqualTo(2);
+        assertThat(hits.get(0).keywordRank()).isEqualTo(1);
+        assertThat(hits.get(0).vectorRank()).isEqualTo(1);
+        assertThat(hits.get(0).rrfScore()).isEqualTo(2.0 / 61);
+        UUID chunk = hits.get(0).citation().chunkId();
+        assertThat(reader.citation(chunk, false).body()).contains("牵引绳");
+        assertThat(reader.debug("天体物理火星", f.book(), false).hits()).isEmpty();
+        var offline = new ManagedRetrieval(f.jdbc(),
+                new QdrantKnowledgeStore(URI.create("http://127.0.0.1:1"), ""), f.embedding(), settings, null);
+        assertThat(offline.debug("装备清单饮水", f.book(), false))
+                .satisfies(result -> {
+                    assertThat(result.vectorUnavailable()).isTrue();
+                    assertThat(result.hits()).hasSize(1);
+                    assertThat(result.hits().get(0).vectorScore()).isNull();
+                });
+        f.catalog().documentVisibility(801, upload.document(), KnowledgeCatalog.Visibility.ADMIN);
+        assertThat(reader.debug("装备清单饮水", f.book(), false).hits()).isEmpty();
+        assertThat(reader.stillVisible(List.of(chunk.toString()))).isFalse();
+        assertThatThrownBy(() -> reader.citation(chunk, false)).isInstanceOf(com.nfu.pettravel.exception.BusinessException.class);
+        assertThat(reader.citation(chunk, true).version()).isOne();
+        f.catalog().hide(801, upload.document(), false);
+        assertThatThrownBy(() -> reader.citation(chunk, true)).isInstanceOf(com.nfu.pettravel.exception.BusinessException.class);
+        assertThat(f.vectors().count(f.embedding().profile(), generation(f, upload))).isOne();
+    }
+
+    @Test
+    void reconcilesMissingPointsWithoutServingTheIncompleteGeneration() {
+        var f = fixture();
+        var upload = upload(f, null, "清点围栏和物品的对账测试");
+        f.worker().indexOne();
+        f.catalog().publish(801, upload.document(), upload.version());
+        var prior = generation(f, upload);
+        f.vectors().deleteVersion(f.embedding().profile(), upload.document(), upload.version(), prior);
+        f.worker().reconcile();
+        assertThat(job(f, upload)).containsEntry("state", "PENDING").containsEntry("error_code", "RECONCILE");
+        assertThat(f.jdbc().queryForObject("SELECT ready_generation FROM kb_version WHERE id=?", String.class,
+                upload.version().toString())).isNull();
+        assertThat(f.worker().indexOne()).isTrue();
+        assertThat(generation(f, upload)).isNotEqualTo(prior);
+        assertThat(f.vectors().count(f.embedding().profile(), generation(f, upload))).isOne();
     }
 
     private Fixture fixture() {

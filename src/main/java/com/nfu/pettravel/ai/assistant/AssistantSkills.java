@@ -134,13 +134,25 @@ class AssistantSkills {
         try {
             KnowledgeAnswer result = knowledge.ask(question);
             return switch (result.mode()) {
-                case ANSWERED -> new Answer(result.answer(), List.of(), result.sources());
+                case ANSWERED -> durableKnowledgeAnswer(result);
                 case INSUFFICIENT_KNOWLEDGE -> Answer.text("知识库缺少能够支持这个问题的资料。");
                 default -> Answer.text("知识问答暂不可用，请稍后再试。");
             };
         } finally {
             progress.accept(new AiToolRecommendationService.ToolProgress("knowledgeSearch", "FINISHED"));
         }
+    }
+
+    private static Answer durableKnowledgeAnswer(KnowledgeAnswer result) {
+        if (result.sources().stream().noneMatch(source -> source.chunkId()
+                .matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))) {
+            return new Answer(result.answer(), List.of(), result.sources());
+        }
+        // 历史只保存受治理知识的引用索引。原文、标题和来源由访问时的权限重新校验。
+        var references = result.sources().stream().map(source -> new KnowledgeAnswer.Source(
+                source.documentId(), source.chunkId(), source.chunkNumber(), "知识库引用", "", "",
+                source.version(), source.updatedAt())).toList();
+        return new Answer("知识库找到相关资料。可打开引用查看本次匹配的原文。", List.of(), references);
     }
 
     private Optional<PetInfo> select(long owner, String text, String petId) {

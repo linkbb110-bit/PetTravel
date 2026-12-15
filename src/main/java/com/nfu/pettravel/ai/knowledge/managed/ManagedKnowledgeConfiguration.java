@@ -6,6 +6,7 @@ import com.nfu.pettravel.ai.knowledge.KnowledgeCorpus;
 import com.nfu.pettravel.ai.knowledge.KnowledgeProperties;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -66,5 +67,11 @@ class ManagedKnowledgeConfiguration {
         var worker = new KnowledgeIndexWorker(jdbc, transactions, catalog, files, parser, corpus::splitBody, embedding, vectors);
         worker.launch(workInitial, maintenanceInitial);
         return worker;
+    }
+
+    @Bean
+    ManagedRetrieval managedRetrieval(JdbcTemplate jdbc, QdrantKnowledgeStore vectors, ManagedEmbedding embedding,
+                                      ManagedKnowledgeProperties properties, ObjectProvider<ManagedReranker> reranker) {
+        return new ManagedRetrieval(jdbc, vectors, embedding, properties, reranker.getIfAvailable());
     }
 }

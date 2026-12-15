@@ -3,6 +3,7 @@ package com.nfu.pettravel.ai.knowledge;
 import com.nfu.pettravel.ai.AiModelConfiguration;
 import com.nfu.pettravel.ai.AiMetrics;
 import com.nfu.pettravel.ai.AiModelProperties;
+import com.nfu.pettravel.ai.knowledge.managed.ManagedRetrieval;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -21,9 +22,11 @@ import org.springframework.util.StringUtils;
 public class KnowledgeConfiguration {
     @Bean
     KnowledgeService knowledgeService(KnowledgeCorpus corpus, KnowledgeProperties properties, AiModelProperties ai,
-                                      ObjectProvider<ChatModel> chats, ObjectProvider<EmbeddingModel> embeddings, AiMetrics metrics) {
+                                      ObjectProvider<ChatModel> chats, ObjectProvider<EmbeddingModel> embeddings,
+                                      ObjectProvider<ManagedRetrieval> managed, AiMetrics metrics) {
+        var managedRetriever = managed.getIfAvailable();
         if (!properties.enabled() || !ai.enabled() || !"openai-compatible".equals(ai.provider())) {
-            return new KnowledgeService(null, null, ai.requestTimeout(), metrics);
+            return new KnowledgeService(managedRetriever, null, ai.requestTimeout(), metrics);
         }
         var chat = chats.getIfAvailable();
         var embedding = embeddings.getIfAvailable();
@@ -31,6 +34,9 @@ public class KnowledgeConfiguration {
         String chatKey = System.getenv("PETTRAVEL_AI_API_KEY");
         if (chat == null && StringUtils.hasText(chatKey) && StringUtils.hasText(ai.model())) {
             chat = AiModelConfiguration.createModel(ai, chatKey);
+        }
+        if (managedRetriever != null) {
+            return new KnowledgeService(managedRetriever, chat, ai.requestTimeout(), metrics);
         }
         if (embedding == null && chat != null && StringUtils.hasText(properties.embeddingModel())) {
             String key = embeddingKey(embeddingBaseUrl(ai, properties), ai.baseUrl(),

@@ -71,7 +71,7 @@ public final class KnowledgeService {
     }
 
     private KnowledgeAnswer run(String question) {
-        if (retriever == null || client == null) return result(Mode.NOT_CONFIGURED);
+        if (retriever == null) return result(Mode.NOT_CONFIGURED);
         Future<KnowledgeAnswer> future;
         long deadline = System.nanoTime() + timeout.toNanos();
         try {
@@ -111,6 +111,13 @@ public final class KnowledgeService {
             allowed.put(passage.getId(), passage);
         }
         if (allowed.isEmpty()) return result(Mode.INSUFFICIENT_KNOWLEDGE);
+        if (!retriever.stillVisible(List.copyOf(allowed.keySet()))) return result(Mode.INSUFFICIENT_KNOWLEDGE);
+        if (client == null) {
+            // 无聊天模型时只返回经检索和校验的首段原文，仍沿用相同的来源验证。
+            return render(KnowledgeCorpus.JSON.createObjectNode()
+                    .set("chunkIds", KnowledgeCorpus.JSON.createArrayNode().add(allowed.keySet().iterator().next()))
+                    .toString(), allowed);
+        }
         checkDeadline(deadline);
         var options = ToolCallingChatOptions.builder().internalToolExecutionEnabled(false).build();
         var prompt = new Prompt(List.of(new SystemMessage(SYSTEM), new UserMessage(json)), options);
@@ -149,6 +156,7 @@ public final class KnowledgeService {
                     (String) metadata.get("version"), (String) metadata.get("updatedAt")));
             texts.add(document.getText());
         }
+        if (!retriever.stillVisible(List.copyOf(seen))) return result(Mode.INSUFFICIENT_KNOWLEDGE);
         return new KnowledgeAnswer(Mode.ANSWERED, String.join("\n\n", texts), List.copyOf(sources));
     }
 
