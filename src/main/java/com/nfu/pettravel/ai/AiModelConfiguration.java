@@ -9,11 +9,13 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.reactive.JdkClientHttpConnector;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.reactive.function.client.WebClient;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.function.Supplier;
@@ -46,6 +48,7 @@ public class AiModelConfiguration {
     static ChatModel createModel(AiModelProperties properties, String key, Supplier<Duration> remainingBudget) {
         OpenAiApi api = OpenAiApi.builder().baseUrl(properties.baseUrl()).apiKey(key)
                 .completionsPath(properties.completionsPath())
+                .webClientBuilder(WebClient.builder().clientConnector(new JdkClientHttpConnector(providerHttpClient(properties))))
                 .restClientBuilder(providerRestClient(properties, remainingBudget)).build();
         return OpenAiChatModel.builder().openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder().model(properties.model()).temperature(0.0)
@@ -54,8 +57,7 @@ public class AiModelConfiguration {
     }
 
     public static RestClient.Builder providerRestClient(AiModelProperties properties, Supplier<Duration> remainingBudget) {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER).build();
+        HttpClient client = providerHttpClient(properties);
         return RestClient.builder()
                 .requestFactory((uri, method) -> {
                     Duration remaining = remainingBudget.get();
@@ -67,5 +69,10 @@ public class AiModelConfiguration {
                 .defaultStatusHandler(HttpStatusCode::is3xxRedirection, (request, response) -> {
                     throw new RestClientException("AI provider redirects are not allowed");
                 });
+    }
+
+    private static HttpClient providerHttpClient(AiModelProperties properties) {
+        return HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
+                .followRedirects(HttpClient.Redirect.NEVER).build();
     }
 }

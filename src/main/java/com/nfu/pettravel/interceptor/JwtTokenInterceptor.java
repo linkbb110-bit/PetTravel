@@ -11,13 +11,13 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
-import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 @Component
-public class JwtTokenInterceptor implements HandlerInterceptor {
+public class JwtTokenInterceptor implements AsyncHandlerInterceptor {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final TokenAuthenticationService authenticationService;
@@ -55,6 +55,13 @@ public class JwtTokenInterceptor implements HandlerInterceptor {
     @Override
     public void afterCompletion(
             HttpServletRequest request, HttpServletResponse response, Object handler, Exception exception) {
+        UserContext.removeUserId();
+    }
+
+    @Override
+    public void afterConcurrentHandlingStarted(
+            HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // SSE 释放 Servlet 请求线程时清理身份，生成线程使用已验证的显式用户 ID。
         UserContext.removeUserId();
     }
 

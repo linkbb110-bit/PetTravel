@@ -8,10 +8,14 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
 import java.util.UUID;
@@ -21,9 +25,11 @@ import java.util.UUID;
 @Validated
 class AssistantController {
     private final AssistantHistory history;
+    private final AssistantStream streams;
 
-    AssistantController(AssistantHistory history) {
+    AssistantController(AssistantHistory history, AssistantStream streams) {
         this.history = history;
+        this.streams = streams;
     }
 
     @PostMapping
@@ -54,6 +60,23 @@ class AssistantController {
         return ApiResponse.success(history.page(owner(), id.toString(), before, size));
     }
 
+    @PostMapping("/{id}/stream")
+    ResponseEntity<SseEmitter> stream(@PathVariable UUID id, @Valid @RequestBody Send request) {
+        String question = request.message().strip();
+        if (AssistantMemory.bytes(question) > AssistantMemory.MAX_INPUT_BYTES
+                || question.codePoints().anyMatch(code -> Character.isISOControl(code) && code != '\n' && code != '\t')) {
+            throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
+        }
+        return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
+                .header("Cache-Control", "no-store").header("X-Accel-Buffering", "no")
+                .body(streams.stream(owner(), id.toString(), request.requestId().toString(), question));
+    }
+
+    @PostMapping("/{id}/requests/{requestId}/stop")
+    ApiResponse<AssistantHistory.Message> stop(@PathVariable UUID id, @PathVariable UUID requestId) {
+        return ApiResponse.success(streams.stop(owner(), id.toString(), requestId.toString()));
+    }
+
     static long owner() {
         Long user = UserContext.getUserId();
         if (user == null) {
@@ -63,4 +86,5 @@ class AssistantController {
     }
 
     record Title(@NotBlank @Size(max = 80) String title) { }
+    record Send(@NotNull UUID requestId, @NotBlank @Size(max = 1200) String message) { }
 }

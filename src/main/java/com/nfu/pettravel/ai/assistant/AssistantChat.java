@@ -10,6 +10,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import reactor.core.publisher.Flux;
 
 @Component
 class AssistantChat {
@@ -27,6 +28,14 @@ class AssistantChat {
     AssistantChat(AiModelProperties configuration, ObjectProvider<ChatModel> models) {
         this.configuration = configuration;
         this.models = models;
+    }
+
+    Flux<String> stream(AssistantMemory memory, String question) {
+        ChatModel model = model();
+        if (model == null) {
+            return Flux.error(new IllegalStateException("Assistant model is not configured"));
+        }
+        return prompt(model, memory, question).stream().content();
     }
 
     ChatModel model() {
