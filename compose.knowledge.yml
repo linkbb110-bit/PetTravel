@@ -1,0 +1,15 @@
+name: pettravel-knowledge
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.16.3
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    ports:
+      - "127.0.0.1:16334:6333"
+    volumes:
+      - knowledge-vectors:/qdrant/storage
+    restart: unless-stopped
+
+volumes:
+  knowledge-vectors:
