@@ -47,6 +47,25 @@ class AgentRequirementsTest {
         assertThat(revised.petId()).isEqualTo("501");
     }
 
+    @Test
+    void acceptsCommonBudgetAndTimePhrasing() {
+        var trip = AgentRequirements.extract("带豆包在 2035-03-03 9:00–12:00，50 元以内",
+                null, null, List.of(pet));
+        assertThat(trip.budget()).isEqualByComparingTo("50");
+        assertThat(trip.from()).isEqualTo(LocalTime.of(9, 0));
+        assertThat(trip.until()).isEqualTo(LocalTime.NOON);
+    }
+
+    @Test
+    void retainsUnverifiedHardRestrictionsUntilTheUserRemovesThem() {
+        var trip = AgentRequirements.extract("带豆包，2035-03-03，预算 50 元，必须提供停车位",
+                null, null, List.of(pet));
+        assertThat(trip.restriction()).isEqualTo("提供停车位");
+        assertThat(AgentRequirements.extract("预算 60 元", trip, null, List.of(pet)).restriction())
+                .isEqualTo("提供停车位");
+        assertThat(AgentRequirements.extract("限制：无", trip, null, List.of(pet)).restriction()).isEqualTo("无");
+    }
+
     private static PetInfo pet(long id, String name) {
         PetInfo pet = new PetInfo();
         pet.setId(id);

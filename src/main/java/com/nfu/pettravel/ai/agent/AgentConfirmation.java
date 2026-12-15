@@ -84,7 +84,7 @@ class AgentConfirmation {
     }
 
     private void verifyClaimInBooking(long user, String id, Offer expected, long orderId) {
-        // 预约事务先锁任务和提案，再沿用宠物→路线→场次的锁顺序。恢复和撤销无法跨越此边界。
+        // 预约事务先锁任务。提案状态更新也需要该任务锁，随后沿用宠物→路线→场次的锁顺序。
         Task current = store.lock(user, id);
         if (current.state() != State.CONFIRMING || current.conversationId() == null
                 || current.revision() != expected.revision() || jdbc.queryForObject("""

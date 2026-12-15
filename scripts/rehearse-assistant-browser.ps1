@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Jar,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [Parameter(Mandatory)][string]$BrowserRuntime,
+    [switch]$Agent,
     [string]$ChromePath = (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe')
 )
 
@@ -117,9 +118,10 @@ try {
     } while ($true)
     }
     Start-AssistantApp
+    $driverName = if ($Agent) { 'agent-browser.cjs' } else { 'assistant-browser.cjs' }
     $drive = @{
         FilePath = (Get-Command node.exe).Source
-        ArgumentList = @(('"' + (Join-Path $PSScriptRoot 'assistant-browser.cjs') + '"'), $origin, $gatewayPort, $mysql)
+        ArgumentList = @(('"' + (Join-Path $PSScriptRoot $driverName) + '"'), $origin, $gatewayPort, $mysql)
         WindowStyle = 'Hidden'; PassThru = $true; Wait = $true
         Environment = @{ PETTRAVEL_EVAL_PROXY_TOKEN = $proxyToken; PETTRAVEL_ASSISTANT_OWNER_PASSWORD = $ownerPassword; PETTRAVEL_BROWSER_RUNTIME = (Resolve-Path -LiteralPath $BrowserRuntime).Path; PETTRAVEL_ASSISTANT_EVIDENCE = $evidence; PETTRAVEL_CHROME_PATH = (Resolve-Path -LiteralPath $ChromePath).Path }
         RedirectStandardOutput = Join-Path $evidence 'browser.log'

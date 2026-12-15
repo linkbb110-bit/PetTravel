@@ -22,7 +22,7 @@ final class AgentTypes {
     }
 
     record Requirements(LocalDate date, LocalDate endDate, LocalTime from, LocalTime until, BigDecimal budget,
-                        String petId, String region, String preference, String knowledgeQuestion) {
+                        String petId, String region, String preference, String knowledgeQuestion, String restriction) {
     }
 
     record Task(String id, String conversationId, String goal, int revision, State state,

@@ -32,11 +32,11 @@ final class AgentSteps {
         try {
             result = action.get();
         } catch (RuntimeException failure) {
-            store.record(user, task, new Step(seen.size(), tool.name(), "FAILED", "工具未完成"));
+            store.record(user, task, new Step(seen.size(), tool.wireName, "FAILED", "工具未完成"));
             throw failure;
         }
         check();
-        if (!store.record(user, task, new Step(seen.size(), tool.name(), "FINISHED", summary.apply(result)))) {
+        if (!store.record(user, task, new Step(seen.size(), tool.wireName, "FINISHED", summary.apply(result)))) {
             throw new IllegalStateException("任务已取消或执行租约已结束");
         }
         return result;
@@ -49,6 +49,16 @@ final class AgentSteps {
     }
 
     enum Tool {
-        getMyPetInfo, checkEligibility, searchAvailableRoutes, rankCandidates, searchKnowledge
+        GET_MY_PET_INFO("getMyPetInfo"),
+        CHECK_ELIGIBILITY("checkEligibility"),
+        SEARCH_AVAILABLE_ROUTES("searchAvailableRoutes"),
+        RANK_CANDIDATES("rankCandidates"),
+        SEARCH_KNOWLEDGE("searchKnowledge");
+
+        private final String wireName;
+
+        Tool(String wireName) {
+            this.wireName = wireName;
+        }
     }
 }

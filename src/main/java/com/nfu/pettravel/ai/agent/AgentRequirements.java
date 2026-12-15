@@ -16,12 +16,17 @@ import static com.nfu.pettravel.ai.agent.AgentTypes.Requirements;
 /** 将可验证的中文日期、预算与本人宠物标识收敛为工具参数。含糊信息留给用户补充。 */
 final class AgentRequirements {
     private static final Pattern DATE = Pattern.compile("(?<!\\d)\\d{4}-\\d{2}-\\d{2}(?!\\d)");
-    private static final Pattern TIME = Pattern.compile("(?<!\\d)(\\d{2}:\\d{2})\\s*(?:-|至|到|~)\\s*(\\d{2}:\\d{2})(?!\\d)");
+    private static final Pattern TIME = Pattern.compile("(?<!\\d)(\\d{1,2}:\\d{2})\\s*(?:-|–|至|到|~)\\s*(\\d{1,2}:\\d{2})(?!\\d)");
     private static final Pattern BUDGET = Pattern.compile("预算\\s*[:：]?\\s*[¥￥]?\\s*(-?\\d{1,8}(?:\\.\\d{1,8})?)(?![\\d.])");
     private static final Pattern PET = Pattern.compile("(?i)(?:petId|宠物编号)\\s*[:：#]?\\s*(-?\\d+)");
     private static final Pattern REGION = Pattern.compile("(?:地区|目的地)\\s*[:：]\\s*([^\\s，。；,;]{1,40})");
     private static final Pattern PREFERENCE = Pattern.compile("(?:偏好|活动)\\s*[:：]\\s*([^\\n，。；,;]{1,80})");
     private static final Pattern KNOWLEDGE = Pattern.compile("(?:知识|出行问题)\\s*[:：]\\s*([^\\n]{1,200})");
+
+    private static final Pattern RESTRICTION = Pattern.compile(
+            "(?:(?:限制|硬性要求)\\s*[:：]|必须|严禁)\\s*([^\\n，。；,;]{1,120})");
+    private static final Pattern BUDGET_LIMIT = Pattern.compile(
+            "(?<![\\d.])(-?\\d{1,8}(?:\\.\\d{1,8})?)\\s*(?:元|块钱)\\s*(?:以内|以下|之内)");
 
     private AgentRequirements() {
     }
@@ -41,8 +46,8 @@ final class AgentRequirements {
         LocalTime until = prior == null ? null : prior.until();
         if (times.find()) {
             try {
-                from = LocalTime.parse(times.group(1));
-                until = LocalTime.parse(times.group(2));
+                from = LocalTime.parse(paddedTime(times.group(1)));
+                until = LocalTime.parse(paddedTime(times.group(2)));
                 if (!from.isBefore(until)) {
                     first = null;
                     last = null;
@@ -55,6 +60,9 @@ final class AgentRequirements {
             }
         }
         String amount = match(BUDGET, text);
+        if (amount == null) {
+            amount = match(BUDGET_LIMIT, text);
+        }
         BigDecimal budget = amount == null ? prior == null ? null : prior.budget() : new BigDecimal(amount);
         if (budget != null && (budget.signum() < 0 || budget.scale() > 2
                 || budget.compareTo(BigDecimal.valueOf(1_000_000)) > 0)) {
@@ -65,7 +73,8 @@ final class AgentRequirements {
         return new Requirements(first, last, from, until, budget, pet,
                 value(REGION, text, prior == null ? null : prior.region()),
                 value(PREFERENCE, text, prior == null ? null : prior.preference()),
-                value(KNOWLEDGE, text, prior == null ? null : prior.knowledgeQuestion()));
+                value(KNOWLEDGE, text, prior == null ? null : prior.knowledgeQuestion()),
+                value(RESTRICTION, text, prior == null ? null : prior.restriction()));
     }
 
     private static String pet(String text, Requirements prior, String id, List<PetInfo> pets) {
@@ -82,6 +91,10 @@ final class AgentRequirements {
             return prior.petId();
         }
         return null;
+    }
+
+    private static String paddedTime(String time) {
+        return time.length() == 4 ? "0" + time : time;
     }
 
     private static LocalDate date(String text) {

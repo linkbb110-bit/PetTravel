@@ -80,6 +80,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -1267,6 +1268,71 @@ class SessionBookingMysqlRedisIntegrationTest {
         agentConfirm(revoked).andExpect(status().isConflict());
         assertSessionStock(firstSessionId, 2, 2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isZero();
+    }
+
+    @Test
+    void agentRejectsTamperedPriceAndStockDriftAndExposesOnlyOwnedOrders() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 1);
+        insertUser(OUTSIDER_ID);
+        AgentFixture fixture = proposeTrip();
+        mvc.perform(post(fixture.path() + "/confirm").header("Authorization", bearer(OWNER_ID, UserRole.USER))
+                        .contentType(MediaType.APPLICATION_JSON).content(fixture.confirmation().replace("38.50", "1.00")))
+                .andExpect(status().isConflict());
+        long existing = booking.book(OWNER_ID, firstSessionId, OTHER_PET_ID).orderId();
+        agentConfirm(fixture).andExpect(status().isConflict());
+        assertSessionStock(firstSessionId, 0, 0);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isEqualTo(1);
+        mvc.perform(get("/api/order/{id}", existing).header("Authorization", bearer(OWNER_ID, UserRole.USER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(Long.toString(existing)));
+        mvc.perform(get("/api/order/{id}", existing).header("Authorization", bearer(OUTSIDER_ID, UserRole.USER)))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void agentPublishesPersistedSseStepsAndRecoversExpiredClaimsWithoutCreatingAnOrder() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        AgentFixture fixture = proposeTrip();
+        String auth = bearer(OWNER_ID, UserRole.USER);
+        MvcResult stream = mvc.perform(get(fixture.path() + "/events").header("Authorization", auth)
+                        .accept(MediaType.TEXT_EVENT_STREAM)).andExpect(status().isOk()).andReturn();
+        stream.getAsyncResult(7000);
+        String frames = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsString();
+        assertThat(frames).contains("event:agent", "event:done", "searchAvailableRoutes", "FINISHED");
+        long unusedOrderId = 820001;
+        jdbc.update("""
+                UPDATE ai_agent_proposal SET state='CLAIMED',confirm_key=?,order_id=?,confirm_until=UTC_TIMESTAMP(6)
+                WHERE task_id=?
+                """, UUID.randomUUID().toString(), unusedOrderId, fixture.id());
+        jdbc.update("UPDATE ai_agent_task SET state='CONFIRMING' WHERE id=?", fixture.id());
+        mvc.perform(get(fixture.path()).header("Authorization", auth)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.proposal.state").value("STALE"));
+        agentConfirm(fixture).andExpect(status().isConflict());
+        assertSessionStock(firstSessionId, 2, 2);
+    }
+
+    @Test
+    void agentConfirmationAndCancellationHaveOneWinnerUnderRealLocks() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        AgentFixture fixture = proposeTrip();
+        TransactionStatus locked = beginReadCommitted();
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            lockSessionForTest(firstSessionId);
+            Future<Integer> confirm = workers.submit(() -> agentConfirm(fixture).andReturn().getResponse().getStatus());
+            awaitWaitingSessionLock();
+            Future<Integer> cancel = workers.submit(() -> mvc.perform(post(fixture.path() + "/cancel")
+                    .header("Authorization", bearer(OWNER_ID, UserRole.USER))
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":1}"))
+                    .andReturn().getResponse().getStatus());
+            transactionManager.commit(locked);
+            assertThat(confirm.get(15, TimeUnit.SECONDS)).isEqualTo(200);
+            assertThat(cancel.get(15, TimeUnit.SECONDS)).isEqualTo(409);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isEqualTo(1);
+            assertSessionStock(firstSessionId, 1, 1);
+        } finally {
+            endConcurrencyFixture(locked, workers);
+        }
     }
 
     private AgentFixture proposeTrip() throws Exception {

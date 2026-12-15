@@ -32,7 +32,7 @@ class AgentPlanner {
     }
 
     Plan plan(long user, String input, Requirements prior, String selectedPet, AgentSteps steps) {
-        List<PetInfo> owned = steps.execute(Tool.getMyPetInfo, () -> pets.listForUser(user),
+        List<PetInfo> owned = steps.execute(Tool.GET_MY_PET_INFO, () -> pets.listForUser(user),
                 list -> "已核对本人宠物档案");
         Requirements request = AgentRequirements.extract(input, prior, selectedPet, owned);
         List<String> missing = new ArrayList<>();
@@ -48,22 +48,26 @@ class AgentPlanner {
         if (!missing.isEmpty()) {
             return new Plan(request, List.of(), null, "请补充" + String.join("、", missing));
         }
+        if (request.restriction() != null && !"无".equals(request.restriction())) {
+            return new Plan(request, List.of(), null, "暂时无法核实这项额外限制。请用日期、时段、地区或预算表达，"
+                    + "或者确认可以移除该限制（限制：无）");
+        }
         long petId = Long.parseLong(request.petId());
         PetInfo pet;
         try {
-            pet = steps.execute(Tool.checkEligibility, () -> routes.requirePet(user, petId), row -> "宠物资质通过");
+            pet = steps.execute(Tool.CHECK_ELIGIBILITY, () -> routes.requirePet(user, petId), row -> "宠物资质通过");
         } catch (BusinessException denied) {
             return new Plan(request, List.of(), null, "当前宠物无法预约，请核对本人宠物及疫苗资质");
         }
         // 可预约查询共用有效订单的重叠判定。金额、时间与余量均直接采用查询到的场次。
-        List<Route> candidates = steps.execute(Tool.searchAvailableRoutes,
+        List<Route> candidates = steps.execute(Tool.SEARCH_AVAILABLE_ROUTES,
                 () -> routes.findTripCandidates(petId, request.date(), request.endDate(), request.budget(),
                         request.from(), request.until(), request.region()),
                 list -> "符合预算、时段、库存和宠物冲突约束的候选数 " + list.size());
         if (candidates.isEmpty()) {
             return new Plan(request, candidates, pet, "暂无符合条件的场次，可以调整日期、预算或地区");
         }
-        List<Route> ranked = request.preference() == null ? candidates : steps.execute(Tool.rankCandidates,
+        List<Route> ranked = request.preference() == null ? candidates : steps.execute(Tool.RANK_CANDIDATES,
                 () -> routes.rankTripCandidates(request.preference(), candidates), list -> "已核对候选白名单");
         return new Plan(request, ranked, pet, null);
     }

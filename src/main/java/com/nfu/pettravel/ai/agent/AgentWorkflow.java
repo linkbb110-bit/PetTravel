@@ -82,7 +82,7 @@ class AgentWorkflow {
         if (question == null) {
             return List.of();
         }
-        KnowledgeAnswer answer = steps.execute(AgentSteps.Tool.searchKnowledge, () -> knowledge.ask(question),
+        KnowledgeAnswer answer = steps.execute(AgentSteps.Tool.SEARCH_KNOWLEDGE, () -> knowledge.ask(question),
                 result -> result.mode() == KnowledgeAnswer.Mode.ANSWERED ? "引用已通过检索白名单校验" : "未取得可引用的资料");
         if (answer.mode() != KnowledgeAnswer.Mode.ANSWERED) {
             return List.of();
