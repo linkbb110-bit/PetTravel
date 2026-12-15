@@ -76,6 +76,18 @@ public class SessionBookingTransactionService {
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public SessionBookingService.Booked createBooking(
             long orderId, long userId, long routeId, long sessionId, long petId) {
+        return create(orderId, userId, routeId, sessionId, petId, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public SessionBookingService.Booked createConfirmedBooking(long userId, long routeId, long sessionId, long petId,
+                                                                SessionBookingService.ConfirmedOffer confirmed) {
+        confirmed.authorize().run();
+        return create(confirmed.orderId(), userId, routeId, sessionId, petId, confirmed);
+    }
+
+    private SessionBookingService.Booked create(long orderId, long userId, long routeId, long sessionId, long petId,
+                                                SessionBookingService.ConfirmedOffer confirmed) {
         lockEligiblePet(userId, petId);
         CampRoute route = lockAvailableRoute(routeId);
         RouteSession session = sessionMapper.lockForInventory(sessionId);
@@ -93,6 +105,15 @@ public class SessionBookingTransactionService {
         OrderPaymentWindow.BookingTime bookingTime = paymentWindow.bookingTime(session.getStartsAt());
         LocalDateTime now = bookingTime.createdAtUtc();
         requireOpenSession(session, now);
+        if (confirmed != null) {
+            // 持有场次锁后复查报价与授权，避免管理端改价、改期或等待锁跨越提案截止时间。
+            confirmed.authorize().run();
+            if (confirmed.price().compareTo(session.getPrice()) != 0
+                    || !confirmed.startsAt().equals(session.getStartsAt().toInstant(ZoneOffset.UTC))
+                    || !confirmed.endsAt().equals(session.getEndsAt().toInstant(ZoneOffset.UTC))) {
+                throw new BusinessException(ErrorCode.AI_CONVERSATION_CONFLICT, "场次价格或时间已变更，请重新确认");
+            }
+        }
         if (sessionMapper.update(null, Wrappers.<RouteSession>lambdaUpdate()
                 .eq(RouteSession::getId, sessionId)
                 .eq(RouteSession::getRouteId, routeId)

@@ -61,6 +61,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -173,6 +174,10 @@ class SessionBookingMysqlRedisIntegrationTest {
         firstSessionId = routeId;
         secondSessionId = routeId + 1;
         otherRouteId = routeId + 2;
+        jdbc.update("DELETE FROM ai_agent_step");
+        jdbc.update("DELETE FROM ai_agent_proposal");
+        jdbc.update("DELETE FROM ai_agent_task");
+        jdbc.update("DELETE FROM ai_assistant_conversation");
         jdbc.update("DELETE FROM inventory_compensation_task");
         jdbc.update("DELETE FROM appointment_order");
         jdbc.update("DELETE FROM route_session");
@@ -1186,6 +1191,125 @@ class SessionBookingMysqlRedisIntegrationTest {
         return mvc.perform(patch(ADMIN_SESSION, sessionId).header("Authorization", admin)
                 .contentType(MediaType.APPLICATION_JSON).content(body));
     }
+
+    @Test
+    void agentConfirmationIsOwnerScopedIdempotentAndRecoversCommittedOrder() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        insertUser(OUTSIDER_ID);
+        AgentFixture fixture = proposeTrip();
+        assertSessionStock(firstSessionId, 2, 2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isZero();
+        mvc.perform(post(fixture.path() + "/confirm").header("Authorization", bearer(OUTSIDER_ID, UserRole.USER))
+                        .contentType(MediaType.APPLICATION_JSON).content(fixture.confirmation()))
+                .andExpect(status().isNotFound());
+
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            Callable<Integer> confirm = () -> {
+                start.await();
+                return agentConfirm(fixture).andReturn().getResponse().getStatus();
+            };
+            var first = pool.submit(confirm);
+            var second = pool.submit(confirm);
+            start.countDown();
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS))).containsOnly(200);
+        } finally {
+            pool.shutdownNow();
+        }
+        JsonNode replay = responseData(agentConfirm(fixture).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.task.state").value("BOOKED")).andReturn());
+        String order = replay.path("proposal").path("orderId").asText();
+        assertThat(order).matches("[0-9]+");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isEqualTo(1);
+        assertSessionStock(firstSessionId, 1, 1);
+        assertLegacyStock(LEGACY_CAPACITY);
+
+        // 模拟订单已提交而 Agent 尚未写入最终状态的进程中断。
+        jdbc.update("UPDATE ai_agent_task SET state='CONFIRMING' WHERE id=?", fixture.id());
+        jdbc.update("UPDATE ai_agent_proposal SET state='CLAIMED' WHERE task_id=?", fixture.id());
+        mvc.perform(get(fixture.path()).header("Authorization", bearer(OWNER_ID, UserRole.USER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.proposal.orderId").value(order));
+        assertSessionStock(firstSessionId, 1, 1);
+    }
+
+    @Test
+    void agentChecksPriceUnderSessionLockAndRestoresRedisOnRejection() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        AgentFixture fixture = proposeTrip();
+        TransactionStatus locked = beginReadCommitted();
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            lockSessionForTest(firstSessionId);
+            Future<Integer> confirmation = worker.submit(() ->
+                    agentConfirm(fixture).andReturn().getResponse().getStatus());
+            awaitWaitingSessionLock();
+            jdbc.update("UPDATE route_session SET price=45 WHERE id=?", firstSessionId);
+            transactionManager.commit(locked);
+            assertThat(confirmation.get(15, TimeUnit.SECONDS)).isEqualTo(409);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isZero();
+            assertSessionStock(firstSessionId, 2, 2);
+        } finally {
+            endConcurrencyFixture(locked, worker);
+        }
+    }
+
+    @Test
+    void agentRejectsExpiredAndRevokedOffersWithoutStockChanges() throws Exception {
+        addSession(firstSessionId, routeId, FIRST_START, FIRST_END, 2);
+        AgentFixture expired = proposeTrip();
+        jdbc.update("UPDATE ai_agent_proposal SET expires_at=UTC_TIMESTAMP(6) WHERE task_id=?", expired.id());
+        agentConfirm(expired).andExpect(status().isConflict());
+        AgentFixture revoked = proposeTrip();
+        mvc.perform(post(revoked.path() + "/cancel").header("Authorization", bearer(OWNER_ID, UserRole.USER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":1}"))
+                .andExpect(status().isOk());
+        agentConfirm(revoked).andExpect(status().isConflict());
+        assertSessionStock(firstSessionId, 2, 2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isZero();
+    }
+
+    private AgentFixture proposeTrip() throws Exception {
+        String auth = bearer(OWNER_ID, UserRole.USER);
+        String base = "/api/ai/assistant/conversations";
+        JsonNode conversation = responseData(mvc.perform(post(base).header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Agent fixture\"}"))
+                .andExpect(status().isOk()).andReturn());
+        base += "/" + conversation.path("id").asText() + "/agent/tasks";
+        String goal = """
+                {"requestId":"%s","goal":"宠物编号 %d，2035-03-03 09:00-12:00，预算 40 元，地区：Forest"}
+                """.formatted(UUID.randomUUID(), PET_ID);
+        JsonNode started = responseData(mvc.perform(post(base).header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content(goal))
+                .andExpect(status().isOk()).andReturn());
+        String id = started.path("task").path("id").asText();
+        String path = base + "/" + id;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        JsonNode prepared;
+        do {
+            prepared = responseData(mvc.perform(get(path).header("Authorization", auth))
+                    .andExpect(status().isOk()).andReturn());
+            if (!prepared.path("task").path("state").asText().equals("PLANNING")) {
+                break;
+            }
+            Thread.sleep(25);
+        } while (System.nanoTime() < deadline);
+        assertThat(prepared.path("task").path("state").asText()).as(prepared.toString())
+                .isEqualTo("AWAITING_CONFIRMATION");
+        var offer = prepared.path("proposal");
+        assertThat(offer.path("sessionId").asText()).isEqualTo(Long.toString(firstSessionId));
+        String confirmation = """
+                {"requestId":"%s","proposalId":"%s","revision":1,"petId":"%d","sessionId":"%d","amount":"38.50"}
+                """.formatted(UUID.randomUUID(), offer.path("id").asText(), PET_ID, firstSessionId);
+        return new AgentFixture(path, id, confirmation);
+    }
+
+    private ResultActions agentConfirm(AgentFixture fixture) throws Exception {
+        return mvc.perform(post(fixture.path() + "/confirm").header("Authorization", bearer(OWNER_ID, UserRole.USER))
+                .contentType(MediaType.APPLICATION_JSON).content(fixture.confirmation()));
+    }
+
+    private record AgentFixture(String path, String id, String confirmation) { }
 
     private ResultActions requestBooking(String token, long sessionId, String body) throws Exception {
         return mvc.perform(post(BOOK_SESSION, sessionId).header("Authorization", token)

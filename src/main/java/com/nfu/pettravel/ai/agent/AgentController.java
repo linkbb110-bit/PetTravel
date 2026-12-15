@@ -6,6 +6,9 @@ import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.utils.UserContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import java.math.BigDecimal;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
@@ -26,9 +29,12 @@ class AgentController {
     private final AgentStore store;
     private final AgentWorkflow workflow;
 
-    AgentController(AgentStore store, AgentWorkflow workflow) {
+    private final AgentConfirmation confirmation;
+
+    AgentController(AgentStore store, AgentWorkflow workflow, AgentConfirmation confirmation) {
         this.store = store;
         this.workflow = workflow;
+        this.confirmation = confirmation;
     }
 
     @PostMapping
@@ -44,7 +50,8 @@ class AgentController {
 
     @GetMapping("/{id}")
     ApiResponse<View> get(@PathVariable UUID conversation, @PathVariable UUID id) {
-        return ApiResponse.success(checked(owner(), conversation, id));
+        long owner = owner();
+        return ApiResponse.success(confirmation.status(owner, checked(owner, conversation, id)));
     }
 
     @PostMapping("/{id}/revise")
@@ -62,6 +69,25 @@ class AgentController {
         long owner = owner();
         checked(owner, conversation, id);
         return ApiResponse.success(store.cancel(owner, id.toString(), request.revision()));
+    }
+
+    @PostMapping("/{id}/confirm")
+    ApiResponse<View> confirm(@PathVariable UUID conversation, @PathVariable UUID id,
+                              @Valid @RequestBody Confirm request) {
+        long owner = owner();
+        checked(owner, conversation, id);
+        var input = new AgentConfirmation.Confirmation(request.requestId().toString(),
+                request.proposalId().toString(), request.revision(),
+                parseId(request.petId()), parseId(request.sessionId()), request.amount());
+        return ApiResponse.success(confirmation.confirm(owner, id.toString(), input));
+    }
+
+    private long parseId(String text) {
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException invalid) {
+            throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
+        }
     }
 
     View checked(long owner, UUID conversation, UUID task) {
@@ -84,4 +110,8 @@ class AgentController {
     record Revision(@Positive int revision, @NotBlank @Size(max = 1200) String clarification,
                     @Pattern(regexp = "[1-9][0-9]{0,18}") String petId) { }
     record Version(@Positive int revision) { }
+    record Confirm(@NotNull UUID requestId, @NotNull UUID proposalId, @Positive int revision,
+                   @NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String petId,
+                   @NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String sessionId,
+                   @NotNull @DecimalMin("0") @Digits(integer = 8, fraction = 2) BigDecimal amount) { }
 }

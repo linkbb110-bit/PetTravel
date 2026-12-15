@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 
 /**
  * 编排场次预约的 Redis 预扣、MySQL 提交及预留确认。
@@ -51,6 +52,17 @@ public class SessionBookingService {
      * @return 已提交的订单及提交时的可用库存
      */
     public Booked book(long userId, long sessionId, long petId) {
+        return book(userId, sessionId, petId, null);
+    }
+
+    /**
+     * 使用已被用户确认的报价。预分配订单号来自提案持久层，锁内授权由该持久层重新核实。
+     */
+    public Booked bookConfirmed(long userId, long sessionId, long petId, ConfirmedOffer confirmed) {
+        return book(userId, sessionId, petId, java.util.Objects.requireNonNull(confirmed));
+    }
+
+    private Booked book(long userId, long sessionId, long petId, ConfirmedOffer confirmed) {
         if (!bookingMode.allowsSessionBooking()) {
             throw new BusinessException(ErrorCode.ROUTE_UNAVAILABLE, "场次预约暂未开放");
         }
@@ -59,7 +71,10 @@ public class SessionBookingService {
         }
 
         long routeId = transactionService.routeForReservation(sessionId);
-        long orderId = IdWorker.getId();
+        if (confirmed != null && routeId != confirmed.routeId()) {
+            throw new BusinessException(ErrorCode.ROUTE_UNAVAILABLE);
+        }
+        long orderId = confirmed == null ? IdWorker.getId() : confirmed.orderId();
         try {
             inventory.gateway().reserve(sessionId, orderId, 1);
         } catch (RuntimeException failure) {
@@ -71,7 +86,8 @@ public class SessionBookingService {
 
         Booked booked;
         try {
-            booked = transactionService.createBooking(orderId, userId, routeId, sessionId, petId);
+            booked = confirmed == null ? transactionService.createBooking(orderId, userId, routeId, sessionId, petId)
+                    : transactionService.createConfirmedBooking(userId, routeId, sessionId, petId, confirmed);
         } catch (RuntimeException failure) {
             resolveFailedBooking(orderId, routeId, sessionId, failure);
             throw failure;
@@ -125,6 +141,10 @@ public class SessionBookingService {
             failure.addSuppressed(taskFailure);
             log.error("场次预留重试任务登记失败，场次 {}，订单 {}", sessionId, orderId, taskFailure);
         }
+    }
+
+    public record ConfirmedOffer(long orderId, long routeId, BigDecimal price, Instant startsAt, Instant endsAt,
+                                 Runnable authorize) {
     }
 
     /** 场次预约成功后返回的订单、价格及库存快照。 */
