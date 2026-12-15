@@ -133,6 +133,22 @@ public class AssistantHistory {
         });
     }
 
+    List<AssistantMemory.Exchange> context(long owner, String id, long before) {
+        // 完成的用户/助手对一起入窗。当前轮、失败轮和取消轮均不进入后续模型历史。
+        List<AssistantMemory.Exchange> newest = jdbc.query("""
+                SELECT u.content AS question, a.content AS answer
+                FROM ai_assistant_conversation c
+                JOIN ai_assistant_message a ON a.conversation_id = c.id AND a.speaker = 'ASSISTANT'
+                JOIN ai_assistant_message u ON u.conversation_id = c.id AND u.request_key = a.request_key
+                    AND u.speaker = 'USER'
+                WHERE c.id = ? AND c.user_id = ? AND a.id < ? AND a.status = 'COMPLETED'
+                ORDER BY a.id DESC LIMIT 16
+                """, (row, index) -> new AssistantMemory.Exchange(row.getString("question"),
+                row.getString("answer")), id, owner, before);
+        Collections.reverse(newest);
+        return newest;
+    }
+
     private void expire(String id) {
         // 进程退出或断电时租约交由数据库时间回收，避免另一个实例永远无法发送。
         jdbc.update("""

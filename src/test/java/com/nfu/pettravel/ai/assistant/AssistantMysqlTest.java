@@ -71,6 +71,9 @@ class AssistantMysqlTest {
         assertThat(recent.messages().get(1).error()).isEqualTo("MODEL_ERROR");
         assertThat(history().page(801, id, Long.parseLong(recent.before()), 2).messages())
                 .extracting(AssistantHistory.Message::content).containsExactly("怎么准备", "准备清单");
+        assertThat(history().context(801, id, Long.MAX_VALUE))
+                .containsExactly(new AssistantMemory.Exchange("怎么准备", "准备清单"));
+        assertThat(history().context(802, id, Long.MAX_VALUE)).isEmpty();
         history.delete(801, id);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_assistant_message WHERE conversation_id = ?",
                 Integer.class, id)).isZero();
