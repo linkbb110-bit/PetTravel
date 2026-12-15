@@ -1,5 +1,9 @@
 package com.nfu.pettravel.ai.assistant;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nfu.pettravel.ai.AiToolRecommendationService;
+import com.nfu.pettravel.ai.knowledge.KnowledgeService;
+import com.nfu.pettravel.service.PetInfoService;
 import com.nfu.pettravel.ai.AiModelProperties;
 import com.nfu.pettravel.exception.GlobalExceptionHandler;
 import com.nfu.pettravel.utils.UserContext;
@@ -96,10 +100,27 @@ class AssistantStreamTest {
         verify(history).complete(801, ID, REQUEST, AssistantHistory.Status.FAILED, "", null, "TIMEOUT");
     }
 
+    @Test
+    void recommendationWithoutBudgetAsksForItBeforeCallingTheModel() throws Exception {
+        String question = "帮我推荐路线";
+        when(history.start(801, ID, REQUEST, question)).thenReturn(new AssistantHistory.Turn(
+                message(AssistantHistory.Status.GENERATING, "", null), false));
+        when(chat.stream(any(), eq(question))).thenReturn(Flux.just("一般对话"));
+        var result = mvc.perform(post(BASE + "/stream").contentType("application/json")
+                .content("""
+                        {"requestId":"bcc2bcde-0581-400e-b468-26b9c3f4480b","message":"帮我推荐路线"}
+                        """)).andExpect(request().asyncStarted()).andReturn();
+        mvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+        assertThat(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).contains("预算");
+        verifyNoInteractions(chat);
+    }
+
     private void build(Duration timeout) {
         var properties = new AiModelProperties(true, "openai-compatible", "http://127.0.0.1", "fixture",
                 "/v1/chat/completions", Duration.ofSeconds(1), Duration.ofSeconds(1), timeout);
-        service = new AssistantStream(history, chat, properties);
+        var skills = new AssistantSkills(mock(AiToolRecommendationService.class), mock(KnowledgeService.class),
+                mock(PetInfoService.class));
+        service = new AssistantStream(history, chat, properties, skills, new ObjectMapper());
         mvc = MockMvcBuilders.standaloneSetup(new AssistantController(history, service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }

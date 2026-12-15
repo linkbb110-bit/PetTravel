@@ -22,6 +22,7 @@ import java.util.*;
 import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import static com.nfu.pettravel.ai.RouteRecommendationResponse.*;
 
 @Service
@@ -73,9 +74,14 @@ public class AiToolRecommendationService {
     public RouteRecommendationResponse recommend(RouteRecommendationRequest request) {
         Long userId = UserContext.getUserId();
         if (userId == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        return recommend(userId, request, ignored -> { });
+    }
+
+    public RouteRecommendationResponse recommend(long userId, RouteRecommendationRequest request,
+                                                 Consumer<ToolProgress> progress) {
         AiToolSession session = new AiToolSession(userId, request, properties.requestTimeout());
         Future<RouteRecommendationResponse> future;
-        try { future = workers.submit(() -> conversation(session, request)); }
+        try { future = workers.submit(() -> conversation(session, request, progress)); }
         catch (RejectedExecutionException busy) { session.close(); throw new BusinessException(ErrorCode.AI_UNAVAILABLE); }
         try {
             return future.get(session.waitNanos(), TimeUnit.NANOSECONDS);
@@ -94,7 +100,8 @@ public class AiToolRecommendationService {
         } finally { session.close(); }
     }
 
-    private RouteRecommendationResponse conversation(AiToolSession session, RouteRecommendationRequest request) throws Exception {
+    private RouteRecommendationResponse conversation(AiToolSession session, RouteRecommendationRequest request,
+                                                      Consumer<ToolProgress> progress) throws Exception {
         session.check();
         data.requirePet(session.userId, session.petId);
         session.check();
@@ -151,11 +158,22 @@ public class AiToolRecommendationService {
             }
             if (round == 2 || calls.size() > 4 - session.calls()) throw new IllegalArgumentException("Tool budget reached");
             for (AssistantMessage.ToolCall call : calls) validateCall(call, callIds);
-            messages = manager.executeToolCalls(prompt, response).conversationHistory();
+            for (AssistantMessage.ToolCall call : calls) {
+                progress.accept(new ToolProgress(call.name(), "STARTED"));
+            }
+            try {
+                messages = manager.executeToolCalls(prompt, response).conversationHistory();
+            } finally {
+                for (AssistantMessage.ToolCall call : calls) {
+                    progress.accept(new ToolProgress(call.name(), "FINISHED"));
+                }
+            }
             session.check();
         }
         throw new IllegalArgumentException("Model turn limit reached");
     }
+
+    public record ToolProgress(String name, String status) { }
 
     private void validateCall(AssistantMessage.ToolCall call, Set<String> ids) throws Exception {
         if (!"function".equals(call.type()) || call.id() == null || call.id().isBlank() || call.id().length() > 128 || !ids.add(call.id())

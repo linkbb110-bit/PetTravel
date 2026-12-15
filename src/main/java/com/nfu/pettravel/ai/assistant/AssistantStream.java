@@ -1,12 +1,15 @@
 package com.nfu.pettravel.ai.assistant;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nfu.pettravel.ai.AiModelProperties;
+import com.nfu.pettravel.ai.AiToolRecommendationService;
 import jakarta.annotation.PreDestroy;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,6 +32,8 @@ class AssistantStream {
 
     private final AssistantHistory history;
     private final AssistantChat chat;
+    private final AssistantSkills skills;
+    private final ObjectMapper json;
     private final AiModelProperties configuration;
     private final Map<Key, Running> active = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
@@ -36,10 +41,13 @@ class AssistantStream {
     private final ScheduledThreadPoolExecutor heartbeats = new ScheduledThreadPoolExecutor(1,
             task -> daemon(task, "assistant-heartbeat"));
 
-    AssistantStream(AssistantHistory history, AssistantChat chat, AiModelProperties configuration) {
+    AssistantStream(AssistantHistory history, AssistantChat chat, AiModelProperties configuration,
+                    AssistantSkills skills, ObjectMapper json) {
         this.history = history;
         this.chat = chat;
         this.configuration = configuration;
+        this.skills = skills;
+        this.json = json;
         heartbeats.setRemoveOnCancelPolicy(true);
     }
 
@@ -88,6 +96,16 @@ class AssistantStream {
     private void generate(Running running, AssistantHistory.Message reply, String question) {
         try {
             var historyWindow = history.context(running.key.owner(), running.key.id(), reply.id());
+            var business = skills.answer(running.key.owner(), question, historyWindow, running::tool);
+            if (business.isPresent()) {
+                var answer = business.get();
+                if (!answer.routes().isEmpty() || !answer.sources().isEmpty()) {
+                    running.details = json.writeValueAsString(Map.of("routes", answer.routes(), "citations", answer.sources()));
+                }
+                running.delta(answer.text());
+                running.finish(Status.COMPLETED, null, false);
+                return;
+            }
             var memory = new AssistantMemory(running.key.id(), historyWindow, question);
             try (var output = chat.stream(memory, question).toStream(8)) {
                 Iterator<String> chunks = output.iterator();
@@ -100,7 +118,7 @@ class AssistantStream {
             } else {
                 running.finish(Status.COMPLETED, null, false);
             }
-        } catch (IOException disconnected) {
+        } catch (IOException | UncheckedIOException disconnected) {
             running.finish(Status.CANCELLED, "DISCONNECTED", false);
         } catch (RuntimeException failed) {
             running.finish(Status.FAILED, "MODEL_ERROR", false);
@@ -114,11 +132,25 @@ class AssistantStream {
             if (!reply.content().isBlank()) {
                 event(emitter, "delta", Map.of("text", reply.content()));
             }
+            structured(emitter, reply);
             terminal(emitter, reply);
         } catch (IOException disconnected) {
             // 重放已经落库的结果，连接断开不改变已记录终态。
         } finally {
             emitter.complete();
+        }
+    }
+
+    private void structured(SseEmitter emitter, AssistantHistory.Message reply) throws IOException {
+        if (reply.status() != Status.COMPLETED || reply.details() == null) {
+            return;
+        }
+        var details = json.readTree(reply.details());
+        if (!details.path("routes").isEmpty()) {
+            event(emitter, "routes", details.path("routes"));
+        }
+        if (!details.path("citations").isEmpty()) {
+            event(emitter, "citation", details.path("citations"));
         }
     }
 
@@ -155,6 +187,7 @@ class AssistantStream {
         private FutureTask<Void> worker;
         private ScheduledFuture<?> heartbeat;
         private ScheduledFuture<?> timeout;
+        private volatile String details;
 
         private Running(Key key, SseEmitter emitter) {
             this.key = key;
@@ -163,6 +196,16 @@ class AssistantStream {
 
         private void send(String type, Object payload) throws IOException {
             event(emitter, type, payload);
+        }
+
+        private void tool(AiToolRecommendationService.ToolProgress progress) {
+            if (!closed.get()) {
+                try {
+                    send("tool", progress);
+                } catch (IOException disconnected) {
+                    throw new UncheckedIOException(disconnected);
+                }
+            }
         }
 
         private void delta(String value) throws IOException {
@@ -210,7 +253,8 @@ class AssistantStream {
             }
             AssistantHistory.Message result = null;
             try {
-                result = history.complete(key.owner(), key.id(), key.request(), status, text(), null, code);
+                result = history.complete(key.owner(), key.id(), key.request(), status, text(),
+                        status == Status.COMPLETED ? details : null, code);
             } catch (RuntimeException persistence) {
                 // 持久化异常不发送成功终态，租约到期后由下一次请求回收。
             }
@@ -218,6 +262,7 @@ class AssistantStream {
                 if (result == null) {
                     send("error", Map.of("code", "PERSISTENCE"));
                 } else {
+                    structured(emitter, result);
                     terminal(emitter, result);
                 }
             } catch (IOException | IllegalStateException disconnected) {

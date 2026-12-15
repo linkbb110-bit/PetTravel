@@ -33,7 +33,7 @@ class AssistantChat {
     Flux<String> stream(AssistantMemory memory, String question) {
         ChatModel model = model();
         if (model == null) {
-            return Flux.error(new IllegalStateException("Assistant model is not configured"));
+            return Flux.just("通用对话暂不可用。你仍可查询本人宠物、可预约场次，或咨询出行准备。");
         }
         return prompt(model, memory, question).stream().content();
     }
