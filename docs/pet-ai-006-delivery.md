@@ -7,10 +7,10 @@
 | 范围 | 状态 |
 | --- | --- |
 | A · 配置与协议准备 | 核对官方协议和当前 Spring AI 调用链，补齐 Embedding 批次限制，提供隔离评测配置 |
-| B · 真实 Chat | 目前没有可用的授权凭据，也尚未获得本次费用授权。保留既有 HTTP 回环、Mock 和降级验收 |
-| C · 真实 Tool Calling | 已有回环与权限校验。真实模型工具选择、参数准确率和响应耗时待执行 |
-| D · 真实 Embedding / RAG | 已有 Mock 和本机协议验证，支持批次配置及索引复用。真实语义召回、真实引用质量待执行 |
-| E · 评测与观测 | 保留 27 条确定性中文评测，新增 20 条面向真实模型的数据集及独立执行器。实际模型指标、费用和人工评分待执行 |
+| B · 真实 Chat | 厂商凭据和费用授权待配置。普通推荐、预算白名单和非法 ID 降级已通过本机端到端演练 |
+| C · 真实 Tool Calling | 隔离应用的工具协议、参数拒绝和宠物归属校验通过。模型自主工具选择、参数准确率和响应耗时待实测 |
+| D · 真实 Embedding / RAG | 合成向量索引在真实应用中构建并用于问答，批次限制和恢复保留回归覆盖。真实语义召回和引用质量待实测 |
+| E · 评测与观测 | 保留 27 条确定性中文评测，新增 20 条已完成本机演练的真实模型评测案例。实际模型指标、费用和人工评分待执行 |
 
 ### 建议配置的模型
 
@@ -133,10 +133,13 @@ sequenceDiagram
 | AI 专项 GREEN | 41 项通过，含 27 条既有中文评测、索引、Embedding 和工具协议 | `embedding-green.log` |
 | Java 17 全量 `mvnw.cmd -o -B -ntp clean test` | 353 项执行，0 失败、0 错误、0 跳过。原 352 项按类名和用例名对照保留 | `ai006-full.log`、`baseline-cases.txt` |
 | 容器门禁 | 99 项真实 MySQL / Redis 集成，11 项真实 MySQL 迁移 | `container-gate.txt` |
-| 独立评测器 | 6 项离线与回环测试通过。覆盖默认只读计划、无凭据阻断、网关限额、脱敏错误、向量批次以及指标断言 | `runner-final.log` |
+| 评测器 RED → GREEN | 先复现业务响应缺少模型调用仍得分以及接线检查转发上游。修复后 8 项离线与回环测试通过 | `rehearsal-red.log`、`rehearsal-green.log` |
+| 本机端到端演练 | 20/20 通过。使用真实 Spring Boot、MySQL 8.4、Redis 7.4 和本机脚本模型，实际发起 17 次本机 Chat 和 9 次本机 Embedding，另有两次接线检查由计量器直接拦截 | `rehearsal-results.json`、`rehearsal-app.log` |
 | 真实厂商调用 | 本轮发送 0 次，模型费 ¥0。真实 Token 用量、召回、工具选择表现与人工质量暂无样本 | `acceptance-plan.json` |
 
 本地提交 `ad50d3a` 自 `b4bc22d` 引入模型批次配置、回归测试、显式授权评测器、中文真实评测案例及合成夹具格式。文档与配置说明在同一分支追加。交易、库存、预约、支付、退款及权限源码沿用基线。
+
+本机演练中，工具选择符合标注 4/4、参数有效 5/6，第六次为有意无效的越权参数。检索上下文 Hit@4 为 5/5，来源引用 5/5，场次事实 10/10。两次受控降级对应虚构场次和非法工具参数。冷启动的一次索引构建完成后，后续问题复用索引，只生成查询向量。这里的分母来自固定脚本样本，用于验证应用契约和评测器计数。性能和用量也只反映本机替身。
 
 主要变更包含 [Embedding 批次配置](../src/main/java/com/nfu/pettravel/ai/knowledge/KnowledgeProperties.java)、[索引构建](../src/main/java/com/nfu/pettravel/ai/knowledge/InMemoryKnowledgeRetriever.java)、[边界回归](../src/test/java/com/nfu/pettravel/ai/knowledge/KnowledgeIndexStabilityTest.java)、[独立评测入口](../scripts/ai-acceptance.mjs)、[回环额度与脱敏](../scripts/ai-acceptance-proxy.mjs)和[离线校验](../scripts/ai-acceptance-proxy.test.mjs)。
 

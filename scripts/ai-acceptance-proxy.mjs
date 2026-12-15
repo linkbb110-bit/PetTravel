@@ -61,8 +61,14 @@ export async function makeGateway({ token, port = 18781, send, limits = LIMITS }
             if (request.method !== 'POST' || !kind) return problem(response, 404, 'ENDPOINT');
             if (request.headers.authorization !== 'Bearer ' + token) return problem(response, 401, 'LOOPBACK_AUTH');
             if (!run || current !== run) return problem(response, 409, 'NO_ACTIVE_CASE');
+            run.loopbackRequests++;
             const payload = prepare(kind, await readBody(request));
             if (current !== run) return problem(response, 409, 'NO_ACTIVE_CASE');
+            if (run.wiringKind) {
+                if (kind !== run.wiringKind) return problem(response, 400, 'WIRING_WRONG_KIND');
+                run.wiringRequests++;
+                return problem(response, 503, 'WIRING_REHEARSAL');
+            }
             if (usageOutsidePlan || Date.now() - startedAt > MAX_ELAPSED_MS || totals.attempts[kind] >= limits[kind]) {
                 return problem(response, 429, 'EVALUATION_LIMIT');
             }
@@ -109,9 +115,10 @@ export async function makeGateway({ token, port = 18781, send, limits = LIMITS }
     return {
         origin: 'http://127.0.0.1:' + server.address().port,
         totals,
-        beginCase(id, expected) {
+        beginCase(id, expected, { wiringKind = null } = {}) {
             if (current) throw new Error('CASE_ALREADY_ACTIVE');
-            current = { id, expected, pending: new Set(), events: [], passages: new Map(), proposed: [] };
+            current = { id, expected, pending: new Set(), events: [], passages: new Map(), proposed: [],
+                wiringKind, wiringRequests: 0, loopbackRequests: 0 };
             return current;
         },
         async finishCase(run) {

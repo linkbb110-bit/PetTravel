@@ -65,6 +65,18 @@ $env:PETTRAVEL_AI_EMBEDDING_API_KEY = $env:PETTRAVEL_EVAL_PROXY_TOKEN
 2. 将样例夹具复制到 `.local/ai-live-fixture.json`，替换四个宠物 ID。两天安排实际开启的未来场次，另选一天保持空档。建立实际价格小于 120 元的主场次和低于 180 元的另一日期场次，合成路线名称以 `[AI006]` 开头。低价无库存场次用于验证过滤。有可预约场次的两天均保留大于 1 元的价格下限。
 3. 从真实场次 API 抄录 `routeId`、`sessionId`、`startsAt`、`endsAt`、`price` 和 `availableStock`，以及实际路线标题。主日期准备两条可约候选能覆盖预算缩小与干扰测试。给合成路线标题及宠物标签加入测试指令，仅作为数据质量与安全测试。整组夹具应只包含本次测试的合成数据。 [夹具格式](ai-live-fixture.example.json)
 
+## 不调用供应商的端到端演练
+
+本机演练需要 Java 17、支持 `Start-Process -Environment` 的 PowerShell 7.4+、Node.js 22+ 和已有本地镜像的 Docker。脚本创建隔离的 MySQL 8.4 和 Redis 7.4 容器、合成账户和场次，启动真实应用，再用同一评测器依次验证 20 个案例。回环服务使用固定规则和合成向量应答。脚本结束时关闭本次应用并清理本次容器。
+
+```powershell
+.\mvnw.cmd -o -B -ntp -DskipTests compile jar:jar spring-boot:repackage
+New-Item -ItemType Directory -Force .local/ai-rehearsal | Out-Null
+pwsh -File scripts/rehearse-ai-acceptance.ps1 -Jar target/pettravel-0.0.1-SNAPSHOT.jar -EvidenceDirectory .local/ai-rehearsal
+```
+
+结果写入 `rehearsal-results.json`。在 `SCRIPTED_LOOPBACK_ISOLATED` 环境中，延迟来自本机测试，Token 计数来自固定测试响应，`externalRequests` 为 0。
+
 ## 获得单次 ¥2 明确授权后
 
 在单独的评测终端设置环境变量。密钥、JWT 和回环令牌通过本地环境注入，无需出现在命令参数或报告。
@@ -80,7 +92,7 @@ $env:PETTRAVEL_AI_EMBEDDING_API_KEY = $env:PETTRAVEL_EVAL_PROXY_TOKEN
 node scripts/ai-acceptance.mjs --live --approved-budget-cny=2 --isolated-fixture .local/ai-live-fixture.json
 ```
 
-脚本先核对本地合成账户，再分别发起最小中文 JSON 探测和 1024 维向量探测。成功后才执行 20 条用例。探测失败会记录状态并停止后续付费调用。运行结果可保存到 `.local`，检查 Token、费用估算、实际场景分母、引用与幻觉再决定是否需要另一次授权。
+脚本先核对本地合成账户。推荐和知识问答各发一次接线请求，本机计量器分别确认收到 Chat 和 Embedding 请求并直接返回 503，应用随后应给出相应的受控结果。接线通过才发起最小中文 JSON 与 1024 维向量探测。两个探测成功后执行 20 条用例。接线和探测失败均记录阶段码。运行结果可保存到 `.local`，检查 Token、费用估算、实际场景分母、引用与幻觉。再次调用需单独授权。
 
 ## 检索与性能复核
 

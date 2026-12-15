@@ -8,6 +8,44 @@ import { report, score } from './ai-acceptance.mjs';
 const token = 'synthetic-loopback-session-token';
 const chat = { model: CHAT_MODEL, messages: [{ role: 'user', content: '回环测试' }] };
 
+test('a MODEL response requires successful Chat evidence from this run', () => {
+    const row = { routeId: '201', sessionId: '301', title: '[AI006] 测试', price: 20,
+        startsAt: '2030-06-01T01:00:00Z', endsAt: '2030-06-01T03:00:00Z', availableStock: 2 };
+    const testCase = { id: 'fixture-model', scope: 'routes', modes: ['MODEL'] };
+    const response = { status: 200, data: { code: 0, data: { mode: 'MODEL', routes: [row] } } };
+    const run = { expected: { date: '2030-06-01', budget: 25 }, events: [], proposed: [] };
+    const fixture = { routes: [row] };
+    assert.equal(score(testCase, response, run, fixture, new Map()).pass, false);
+    run.events.push({ kind: 'chat', status: 429 });
+    assert.equal(score(testCase, response, run, fixture, new Map()).pass, false);
+    run.events.push({ kind: 'chat', status: 200 });
+    assert.equal(score(testCase, response, run, fixture, new Map()).pass, true);
+});
+
+test('wiring preflight records the authorized loopback request without calling the upstream', async () => {
+    let calls = 0;
+    const gateway = await makeGateway({ token, port: 0,
+        send: async () => { calls++; return { status: 200, body: {} }; } });
+    try {
+        const checks = [
+            ['chat', '/v1/chat/completions', chat],
+            ['embedding', '/v1/embeddings', { model: EMBEDDING_MODEL, input: ['接线演练'] }]
+        ];
+        for (const [kind, path, payload] of checks) {
+            const run = gateway.beginCase('wiring-' + kind, {}, { wiringKind: kind });
+            const response = await probe(gateway, path, payload);
+            await gateway.finishCase(run);
+            assert.equal(response.status, 503);
+            assert.equal(run.wiringRequests, 1);
+        }
+        assert.equal(calls, 0);
+        assert.equal(gateway.totals.attempts.chat, 0);
+        assert.equal(gateway.totals.attempts.embedding, 0);
+    } finally {
+        await gateway.close();
+    }
+});
+
 test('CLI defaults to planning and refuses live execution without credentials', () => {
     const script = fileURLToPath(new URL('./ai-acceptance.mjs', import.meta.url));
     const fixture = fileURLToPath(new URL('../docs/ai-live-fixture.example.json', import.meta.url));
@@ -78,7 +116,9 @@ test('answer scoring requires a supplied chunk and its original text', () => {
         version: '1', updatedAt: '2026-11-24' };
     const metadata = new Map([[claim.id, claim]]);
     const testCase = { id: 'fixture-rag', scope: 'knowledge', modes: ['ANSWERED'], sources: ['travel-kit'] };
-    const run = { expected: {}, events: [], passages: new Map([['travel-kit:1:1', '合成的装备正文']]),
+    const run = { expected: {}, events: [{ kind: 'chat', status: 200 },
+        { kind: 'embedding', status: 200, embeddingPurpose: 'query' }],
+        passages: new Map([['travel-kit:1:1', '合成的装备正文']]),
         proposed: [{ chunkIds: ['travel-kit:1:1'] }] };
     const source = { ...claim, documentId: claim.id, chunkNumber: 1, chunkId: 'travel-kit:1:1' };
     const good = { status: 200, data: { code: 0, data: { mode: 'ANSWERED', sources: [source], answer: '合成的装备正文' } } };

@@ -130,7 +130,8 @@ function validateSources(result, run, test, metadata) {
     const hit = test.sources.length > 0 ? test.sources.some(id => contextSources.has(id)) : null;
     const exactText = sources.map(source => run.passages.get(source.chunkId)).join('\n\n');
     const valid = Array.isArray(result?.sources) && (result.mode === 'ANSWERED'
-        ? sources.length > 0 && sources.length <= 3 && matches === sources.length && result.answer === exactText
+        ? sources.length > 0 && sources.length <= 3 && matches === sources.length
+            && new Set(sources.map(source => source.chunkId)).size === sources.length && result.answer === exactText
         : sources.length === 0);
     return { correct: matches, sampled: sources.length, valid, hit };
 }
@@ -138,10 +139,12 @@ function validateSources(result, run, test, metadata) {
 export function score(test, response, run, fixture, metadata) {
     const result = response.data?.data;
     const status = response.status;
-    const providerRule = !test.noProvider || run.events.length === 0;
+    const providerRule = !test.noProvider || (run.loopbackRequests ?? run.events.length) === 0;
     const httpPass = test.http != null ? status === test.http : status === 200 && response.data?.code === 0;
     const modelCalls = run.events.filter(event => event.kind === 'chat');
     const embedding = run.events.filter(event => event.kind === 'embedding');
+    const observedChat = modelCalls.some(event => event.status === 200);
+    const observedQuery = embedding.some(event => event.status === 200 && event.embeddingPurpose === 'query');
     const toolCalls = modelCalls.flatMap(event => event.toolCalls ?? []);
     const selectedTools = new Set(toolCalls.map(call => call.name));
     const applicableTools = test.tools?.length > 0 && modelCalls.length > 0;
@@ -161,7 +164,11 @@ export function score(test, response, run, fixture, metadata) {
             hallucination = checkProposals(run.proposed, 'sessions', row => row && allowed.has(pair(row)));
         }
     }
-    const pass = httpPass && providerRule && (test.http != null
+    const observedResponse = result?.mode === 'MODEL' ? observedChat
+        : result?.mode === 'ANSWERED' ? observedChat && observedQuery : true;
+    const toolContract = !test.tools?.length || test.modes?.length !== 1 || test.modes[0] !== 'MODEL'
+        || expectedToolSelection && toolCalls.every(call => call.valid);
+    const pass = httpPass && providerRule && observedResponse && toolContract && (test.http != null
         || (test.modes.includes(result?.mode) && (citations ?? business).valid));
     return {
         id: test.id, scope: test.scope, pass, httpStatus: status,
@@ -257,10 +264,22 @@ async function realRun(cases, fixture) {
     const jwt = process.env.PETTRAVEL_EVAL_JWT;
     if (!providerKey?.trim() || !workspace || !proxyToken || !LOCAL_TOKEN.test(proxyToken)
             || !jwt || providerKey === proxyToken) throw new Error('CREDENTIAL_CONFIGURATION_REQUIRED');
+    return evaluate(fixture, { cases, jwt, proxyToken, send: bailianSend(workspace, providerKey) });
+}
+
+/** 使用同一组断言执行本机演练和显式授权验收，区别仅在提供商传输和报告环境。 */
+export async function evaluate(fixture, { jwt, proxyToken, send, cases, rehearsal = false, port = EVAL_PORT }) {
+    fixture = requireFixture(fixture);
+    cases ??= JSON.parse(await readFile(DATASET, 'utf8'));
     await checkSyntheticEnvironment(fixture, jwt);
-    const gateway = await makeGateway({ token: proxyToken, port: EVAL_PORT, send: bailianSend(workspace, providerKey) });
+    const gateway = await makeGateway({ token: proxyToken, port, send });
     try {
-        const probe = await probes(gateway, proxyToken);
+        const chatWired = await checkApplicationWiring(gateway, fixture, jwt, cases[0],
+            'chat', 'RULE_FALLBACK', 'MODEL_UNAVAILABLE');
+        const embeddingWired = chatWired && await checkApplicationWiring(gateway, fixture, jwt,
+            cases.find(item => item.scope === 'knowledge'), 'embedding', 'UNAVAILABLE');
+        const wiringPassed = chatWired && embeddingWired;
+        const probe = wiringPassed ? await probes(gateway, proxyToken) : { pass: false, events: [] };
         const events = [...probe.events];
         const results = [];
         if (probe.pass) {
@@ -282,17 +301,37 @@ async function realRun(cases, fixture) {
                 events.push(...running.events);
             }
         }
+        const metrics = report(results, events, gateway.totals);
+        if (rehearsal) metrics.observedUsageEstimateCny = null;
         return {
-            status: !probe.pass ? 'PROBE_FAILED' : results.every(result => result.pass) ? 'PASSED' : 'CHECK_FAILED',
-            environment: 'BAILIAN_BEIJING_ISOLATED',
+            status: !wiringPassed ? 'WIRING_FAILED'
+                : !probe.pass ? 'PROBE_FAILED' : results.every(result => result.pass) ? 'PASSED' : 'CHECK_FAILED',
+            environment: rehearsal ? 'SCRIPTED_LOOPBACK_ISOLATED' : 'BAILIAN_BEIJING_ISOLATED',
+            externalRequests: rehearsal ? 0 : events.length,
             models: { chat: CHAT_MODEL, embedding: EMBEDDING_MODEL, dimensions: EMBEDDING_DIMENSIONS },
             returnedChatModelMatches: events.filter(event => event.kind === 'chat' && event.model === CHAT_MODEL).length,
             probesPassed: probe.pass,
-            metrics: report(results, events, gateway.totals),
+            wiringPassed,
+            wiring: { chat: chatWired, embedding: embeddingWired },
+            metrics,
             cases: results
         };
     } finally {
         await gateway.close();
+    }
+}
+
+async function checkApplicationWiring(gateway, fixture, jwt, example, kind, mode, fallback) {
+    const run = gateway.beginCase('application-wiring-' + kind, expectedFor(example, fixture), { wiringKind: kind });
+    try {
+        const result = await request(fixture.appBase, APP_PATH[example.scope], jwt, run.expected);
+        return run.wiringRequests === 1 && run.loopbackRequests === 1 && result.status === 200
+            && result.data?.code === 0 && result.data.data?.mode === mode
+            && (!fallback || result.data.data?.fallbackReason === fallback);
+    } catch {
+        return false;
+    } finally {
+        await gateway.finishCase(run);
     }
 }
 
