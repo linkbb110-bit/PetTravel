@@ -24,6 +24,8 @@ public enum ErrorCode {
     ROUTE_UNAVAILABLE(40903, "路线当前不可预约", HttpStatus.CONFLICT),
     SESSION_REQUIRED(40904, "请选择可预约的出行场次", HttpStatus.CONFLICT),
     SESSION_OPERATION_CONFLICT(40905, "当前场次状态不允许该操作", HttpStatus.CONFLICT),
+    AI_CONVERSATION_NOT_FOUND(40405, "会话或消息不存在", HttpStatus.NOT_FOUND),
+    AI_CONVERSATION_CONFLICT(40906, "当前会话有正在生成的消息", HttpStatus.CONFLICT),
     AUTHENTICATION_UNAVAILABLE(50300, "权限验证暂不可用", HttpStatus.SERVICE_UNAVAILABLE),
     AI_UNAVAILABLE(50301, "智能推荐暂不可用，请稍后重试", HttpStatus.SERVICE_UNAVAILABLE),
     INTERNAL_ERROR(50000, "服务器内部错误", HttpStatus.INTERNAL_SERVER_ERROR),
