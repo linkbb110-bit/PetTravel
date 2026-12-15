@@ -3,6 +3,8 @@ package com.nfu.pettravel.ai.agent;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nfu.pettravel.common.ErrorCode;
+import com.nfu.pettravel.ai.RouteRecommendationResponse.Route;
+import com.nfu.pettravel.ai.knowledge.KnowledgeAnswer;
 import com.nfu.pettravel.exception.BusinessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -131,6 +133,30 @@ class AgentStore {
         });
     }
 
+    boolean issue(long user, Task run, Requirements requirements, String petId, String name,
+                  Route candidate, List<KnowledgeAnswer.Source> sources) {
+        return tx(() -> {
+            Task current = lock(user, run.id());
+            if (!active(current, run)) {
+                return false;
+            }
+            Snapshot snapshot = new Snapshot(name, candidate.title(), Instant.parse(candidate.startsAt()),
+                    Instant.parse(candidate.endsAt()), candidate.availableStock(), true, true, sources,
+                    "符合当前预算、场次时间和宠物资格。余量与价格在确认时重新核验。");
+            jdbc.update("""
+                    INSERT INTO ai_agent_proposal
+                    (id,task_id,revision,pet_id,route_id,session_id,amount,state,snapshot,expires_at,created_at)
+                    VALUES (?,?,?,?,?,?,?,'OFFERED',?,LEAST(UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE,?),
+                            UTC_TIMESTAMP(6))
+                    """, UUID.randomUUID().toString(), run.id(), run.revision(), Long.parseLong(petId),
+                    Long.parseLong(candidate.routeId()), Long.parseLong(candidate.sessionId()),
+                    candidate.price(), encode(snapshot), LocalDateTime.ofInstant(run.expiresAt(), ZoneOffset.UTC));
+            jdbc.update("UPDATE ai_agent_task SET requirements=? WHERE id=?", encode(requirements), run.id());
+            setState(run.id(), State.AWAITING_CONFIRMATION, "请核对出行方案并确认预约");
+            return true;
+        });
+    }
+
     Task lock(long user, String id) {
         return one(jdbc.query("SELECT * FROM ai_agent_task WHERE id=? AND user_id=? FOR UPDATE",
                 this::task, id, user));
@@ -166,6 +192,11 @@ class AgentStore {
                 setState(task.id(), State.EXPIRED, "任务已过期");
             } else if (task.state() == State.PLANNING && expired(task.id(), "run_until")) {
                 setState(task.id(), State.FAILED, "规划超时，可以重新规划");
+            } else if (task.state() == State.AWAITING_CONFIRMATION && jdbc.update("""
+                    UPDATE ai_agent_proposal SET state='EXPIRED'
+                    WHERE task_id=? AND revision=? AND state='OFFERED' AND expires_at<=UTC_TIMESTAMP(6)
+                    """, task.id(), task.revision()) == 1) {
+                setState(task.id(), State.FAILED, "提案已过期，请重新规划");
             } else {
                 return task;
             }
