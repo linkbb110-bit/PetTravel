@@ -58,6 +58,12 @@ final class KnowledgeCatalog {
                 """);
     }
 
+    List<Map<String, Object>> auditEvents() {
+        return jdbc.queryForList("""
+                SELECT actor_id,action,target_id,created_at FROM kb_audit ORDER BY id DESC LIMIT 100
+                """);
+    }
+
     List<Map<String, Object>> documents(UUID book) {
         return jdbc.queryForList("""
                 SELECT d.id, d.name, d.visibility, d.state, d.active_version, d.updated_at,

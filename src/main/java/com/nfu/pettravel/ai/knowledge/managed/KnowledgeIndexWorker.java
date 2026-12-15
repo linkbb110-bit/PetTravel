@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -219,15 +220,17 @@ final class KnowledgeIndexWorker {
 
     void reconcile() {
         var rows = jdbc.queryForList("""
-                SELECT g.id,g.version_id,g.embedding_identity,g.dimensions,g.chunk_version,v.document_id,
-                      (SELECT COUNT(*) FROM kb_chunk c WHERE c.version_id=v.id) AS chunk_count
+                SELECT g.id,g.version_id,g.embedding_identity,g.dimensions,g.chunk_version,v.document_id
                 FROM kb_generation g JOIN kb_version v ON v.ready_generation=g.id
                 JOIN kb_document d ON d.active_version=v.id
                 WHERE g.state='READY' AND d.state='PUBLISHED' ORDER BY g.updated_at LIMIT 8
                 """);
         for (var row : rows) {
             String generation = row.get("id").toString();
-            if (vectors.count(profile(row), uuid(generation)) == ((Number) row.get("chunk_count")).longValue()) {
+            var expected = jdbc.queryForList("SELECT id FROM kb_chunk WHERE version_id=?", String.class, row.get("version_id"))
+                    .stream().map(UUID::fromString).toList();
+            var actual = vectors.indexedChunks(profile(row), uuid(generation));
+            if (actual.size() == expected.size() && new HashSet<>(actual).equals(new HashSet<>(expected))) {
                 jdbc.update("UPDATE kb_generation SET updated_at=UTC_TIMESTAMP(6) WHERE id=? AND state='READY'", generation);
                 continue;
             }
@@ -275,6 +278,27 @@ final class KnowledgeIndexWorker {
             vectors.deleteVersion(profile(row), uuid(row.get("document_id")), uuid(row.get("version_id")), generation);
             jdbc.update("UPDATE kb_generation SET state='CLEANED',updated_at=UTC_TIMESTAMP(6) WHERE id=?",
                     generation.toString());
+        }
+        purgeRemovedSources();
+    }
+
+    private void purgeRemovedSources() {
+        var versions = jdbc.queryForList("""
+                SELECT v.id FROM kb_version v JOIN kb_document d ON d.id=v.document_id
+                WHERE d.state='DELETED' AND d.updated_at<=UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE
+                  AND v.file_purged_at IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM kb_generation g WHERE g.version_id=v.id AND g.state<>'CLEANED')
+                ORDER BY v.id LIMIT 16
+                """, String.class);
+        for (String id : versions) {
+            if (!files.discard(UUID.fromString(id))) continue;
+            tx.executeWithoutResult(status -> {
+                jdbc.update("DELETE FROM kb_chunk WHERE version_id=?", id);
+                jdbc.update("""
+                        UPDATE kb_version SET body=NULL,ready_generation=NULL,file_purged_at=UTC_TIMESTAMP(6)
+                        WHERE id=? AND file_purged_at IS NULL
+                        """, id);
+            });
         }
     }
 

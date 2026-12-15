@@ -6,6 +6,8 @@ import com.nfu.pettravel.enums.UserRole;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.utils.UserContext;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -24,8 +26,9 @@ class KnowledgeCitationController {
     }
 
     @GetMapping("/{chunk}")
-    ApiResponse<ManagedRetrieval.Citation> find(@PathVariable UUID chunk) {
+    ResponseEntity<ApiResponse<ManagedRetrieval.Citation>> find(@PathVariable UUID chunk) {
         if (UserContext.getUserId() == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        return ApiResponse.success(retrieval.citation(chunk, UserContext.getRole() == UserRole.ADMIN));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(retrieval.citation(chunk, UserContext.getRole() == UserRole.ADMIN)));
     }
 }

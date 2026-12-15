@@ -31,11 +31,14 @@ final class LocalKnowledgeFiles {
         }
     }
 
-    void discard(UUID version) {
+    boolean discard(UUID version) {
         try {
-            if (!Files.isSymbolicLink(root)) Files.deleteIfExists(path(version));
+            if (Files.isSymbolicLink(root)) return false;
+            Files.deleteIfExists(path(version));
+            return true;
         } catch (IOException cleanupFailure) {
             // 清理失败不覆盖原始持久化异常。孤立文件可通过版本 ID 进行运维核对。
+            return false;
         }
     }
 

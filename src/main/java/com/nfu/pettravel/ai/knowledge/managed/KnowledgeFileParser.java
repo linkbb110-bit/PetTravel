@@ -1,6 +1,8 @@
 package com.nfu.pettravel.ai.knowledge.managed;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.io.MemoryUsageSetting;
+import org.apache.pdfbox.io.ScratchFile;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.xml.sax.Attributes;
 import org.xml.sax.SAXException;
@@ -22,6 +24,8 @@ final class KnowledgeFileParser {
     static final int MAX_TEXT = 48_000;
     private static final int MAX_ZIP_OUTPUT = 8 * 1024 * 1024;
     private static final int MAX_ZIP_ENTRIES = 80;
+    private static final long PDF_MEMORY_BYTES = 2L * 1024 * 1024;
+    private static final long PDF_CACHE_BYTES = 24L * 1024 * 1024;
     private static final String WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
     enum Format { TXT, MD, DOCX, PDF }
@@ -57,7 +61,7 @@ final class KnowledgeFileParser {
         String text = switch (format) {
             case TXT, MD -> decode(bytes);
             case DOCX -> docx(bytes);
-            case PDF -> pdf(bytes);
+            case PDF -> IsolatedPdfText.extract(bytes);
         };
         text = text.replace("\r\n", "\n").replace('\r', '\n').codePoints()
                 .filter(cp -> (cp == '\n' || cp == '\t' || !Character.isISOControl(cp))
@@ -143,8 +147,9 @@ final class KnowledgeFileParser {
         return output.text.toString();
     }
 
-    private String pdf(byte[] bytes) throws IOException {
-        try (var document = Loader.loadPDF(bytes)) {
+    static String pdf(byte[] bytes) throws IOException {
+        try (var document = Loader.loadPDF(bytes, "", null, null,
+                () -> new ScratchFile(MemoryUsageSetting.setupMixed(PDF_MEMORY_BYTES, PDF_CACHE_BYTES)))) {
             if (document.isEncrypted() || document.getNumberOfPages() > 50) {
                 throw new IOException("Encrypted or oversized PDF");
             }

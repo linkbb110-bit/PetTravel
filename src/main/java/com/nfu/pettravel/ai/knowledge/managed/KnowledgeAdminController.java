@@ -48,6 +48,11 @@ class KnowledgeAdminController {
         return ApiResponse.success(catalog.books());
     }
 
+    @GetMapping("/audit")
+    ApiResponse<List<Map<String, Object>>> audit() {
+        return ApiResponse.success(catalog.auditEvents());
+    }
+
     @PostMapping("/books")
     ApiResponse<UUID> create(@Valid @RequestBody Book book) {
         return ApiResponse.success(catalog.createBook(owner(), book.name(), book.visibility()));

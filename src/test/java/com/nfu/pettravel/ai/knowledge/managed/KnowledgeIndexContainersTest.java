@@ -64,8 +64,13 @@ class KnowledgeIndexContainersTest {
         assertThat(f.vectors().count(f.embedding().profile(), generation)).isOne();
         f.jdbc().update("UPDATE kb_generation SET updated_at=UTC_TIMESTAMP(6)-INTERVAL 3 MINUTE WHERE id=?",
                 generation.toString());
+        f.jdbc().update("UPDATE kb_document SET updated_at=UTC_TIMESTAMP(6)-INTERVAL 3 MINUTE WHERE id=?",
+                upload.document().toString());
         f.worker().cleanup();
         assertThat(f.vectors().count(f.embedding().profile(), generation)).isZero();
+        assertThat(directory.resolve(upload.version() + ".bin")).doesNotExist();
+        assertThat(f.jdbc().queryForObject("SELECT COUNT(*) FROM kb_chunk WHERE version_id=?", Integer.class,
+                upload.version().toString())).isZero();
     }
 
     @Test
@@ -154,13 +159,16 @@ class KnowledgeIndexContainersTest {
     }
 
     @Test
-    void reconcilesMissingPointsWithoutServingTheIncompleteGeneration() {
+    void reconcilesWrongChunkIdsEvenWhenPointCountMatches() {
         var f = fixture();
         var upload = upload(f, null, "清点围栏和物品的对账测试");
         f.worker().indexOne();
         f.catalog().publish(801, upload.document(), upload.version());
         var prior = generation(f, upload);
         f.vectors().deleteVersion(f.embedding().profile(), upload.document(), upload.version(), prior);
+        f.vectors().upsert(f.embedding().profile(), List.of(new QdrantKnowledgeStore.Point(UUID.randomUUID(), f.book(),
+                upload.document(), upload.version(), prior, f.embedding().encode(List.of("容器模拟错配")).get(0))));
+        assertThat(f.vectors().count(f.embedding().profile(), prior)).isOne();
         f.worker().reconcile();
         assertThat(job(f, upload)).containsEntry("state", "PENDING").containsEntry("error_code", "RECONCILE");
         assertThat(f.jdbc().queryForObject("SELECT ready_generation FROM kb_version WHERE id=?", String.class,

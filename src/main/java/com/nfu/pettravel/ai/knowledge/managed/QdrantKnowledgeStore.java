@@ -101,6 +101,25 @@ final class QdrantKnowledgeStore {
         }
     }
 
+    List<UUID> indexedChunks(VectorProfile profile, UUID generation) {
+        try {
+            var response = post(profile, "/points/scroll", Map.of("limit", 256, "with_vector", false,
+                    "with_payload", List.of("chunk"),
+                    "filter", Map.of("must", List.of(match("generation", generation)))));
+            if (response == null || !response.path("result").path("points").isArray()) {
+                throw new IllegalStateException("Invalid Qdrant reconciliation response");
+            }
+            List<UUID> chunks = new ArrayList<>();
+            for (var point : response.path("result").path("points")) {
+                chunks.add(UUID.fromString(point.path("payload").path("chunk").asText()));
+            }
+            return List.copyOf(chunks);
+        } catch (RestClientResponseException unavailable) {
+            if (unavailable.getStatusCode().value() == 404) return List.of();
+            throw unavailable;
+        }
+    }
+
     private void ensure(VectorProfile profile) {
         JsonNode collection;
         try {
@@ -112,8 +131,9 @@ final class QdrantKnowledgeStore {
                         .body(Map.of("vectors", Map.of("size", profile.dimensions(), "distance", "Cosine")))
                         .retrieve().toBodilessEntity();
             } catch (RestClientResponseException createdByPeer) {
-                if (createdByPeer.getStatusCode().value() != 409) throw createdByPeer;
+                if (!List.of(400, 409).contains(createdByPeer.getStatusCode().value())) throw createdByPeer;
             }
+            // 并发创建只以再次读取到的 Collection 结构为准。
             collection = info(profile);
         }
         var vectors = collection.path("result").path("config").path("params").path("vectors");

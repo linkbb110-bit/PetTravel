@@ -178,7 +178,12 @@ export async function knowledgeAdminPage(session, signal, { showDialog, closeDia
 
     await load();
     return node('div', { class: 'page-section kb-page' },
-        heading('知识库管理', null, button('新建知识库', () => bookForm(), 'primary')),
+        heading('知识库管理', null, node('div', { class: 'actions' },
+            button('操作审计', () => execute(async () => {
+                const events = await api('audit');
+                showDialog('操作审计', node('ol', {}, ...events.map(event => node('li', {},
+                    event.action + ' · ' + event.actor_id + ' · ' + event.target_id + ' · ' + event.created_at))));
+            }), 'plain'), button('新建知识库', () => bookForm(), 'primary'))),
         status, node('div', { class: 'kb-layout' }, side, pane),
         node('section', { class: 'kb-debug' }, node('h2', {}, '检索调试'), search, searchResults));
 }
