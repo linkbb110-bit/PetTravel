@@ -2,6 +2,7 @@ import { currentSession, request, saveSession } from './api.js';
 import { button, empty, field, form, heading, input, link, node, option, price } from './ui.js';
 import { orderTradeActions, paymentDeadline } from './trade.js';
 import { showTradeAdmin } from './trade-admin.js';
+import { assistantPage } from './assistant.js';
 
 const page = document.querySelector('#page');
 const hero = document.querySelector('#hero');
@@ -416,9 +417,28 @@ async function showOrders(session, signal, capabilities) {
 }
 
 async function showAssistant(session, signal) {
-    const title = heading('AI 出行助手', '按预算找路线，或向宠物出行知识库提问。');
-    if (!session) return node('div', { class: 'page-section' }, title,
-        signInPrompt('登录后使用路线推荐和知识问答。'));
+    if (!session) return node('div', { class: 'page-section' }, heading('AI 出行助手'),
+        signInPrompt('登录后创建对话、查询路线和出行知识。'));
+    const conversation = await assistantPage(session, signal, { routeCard, showDialog, closeDialog: () => dialog.close() });
+    const quick = node('details', { class: 'assistant-quick' }, node('summary', {}, '单次推荐与问答'));
+    quick.addEventListener('toggle', async () => {
+        if (!quick.open || quick.children.length > 1) return;
+        const loading = node('p', { role: 'status' }, '正在加载…');
+        quick.append(loading);
+        try {
+            loading.replaceWith(await showSingleRequest(session, signal));
+        } catch (error) {
+            if (!signal.aborted) {
+                quick.open = false;
+                loading.remove();
+                notify(error.message);
+            }
+        }
+    });
+    return node('div', {}, conversation, quick);
+}
+
+async function showSingleRequest(session, signal) {
     const pets = await request('pets', { session, signal });
     const recommendation = node('div', { class: 'ai-result', 'aria-live': 'polite' });
     const answer = node('div', { class: 'ai-result', 'aria-live': 'polite' });
@@ -468,7 +488,7 @@ async function showAssistant(session, signal) {
             answer.append(node('h3', {}, '引用来源'), node('ul', { class: 'sources' }, ...sources));
         }
     });
-    return node('div', { class: 'page-section' }, title, node('div', { class: 'ai-grid' },
+    return node('div', { class: 'page-section' }, node('div', { class: 'ai-grid' },
         node('section', { class: 'panel' }, node('h2', {}, '路线推荐'), recommendForm, recommendation),
         node('section', { class: 'panel' }, node('h2', {}, '知识问答'), questionForm, answer)));
 }
