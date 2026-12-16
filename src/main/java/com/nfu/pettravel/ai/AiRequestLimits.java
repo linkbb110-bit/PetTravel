@@ -3,6 +3,7 @@ package com.nfu.pettravel.ai;
 import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.utils.UserContext;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,7 +42,9 @@ public class AiRequestLimits implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse reply, Object handler) {
         String path = request.getRequestURI();
         Long user = UserContext.getUserId();
-        if (maximum == 0 || user == null || !"POST".equals(request.getMethod())
+        // SSE 终止时的 Servlet 异步重派发属于原请求，不应再占用一次推理配额。
+        if (maximum == 0 || user == null || request.getDispatcherType() != DispatcherType.REQUEST
+                || !"POST".equals(request.getMethod())
                 || !(path.endsWith("/stream") || path.endsWith("/recommend") || path.endsWith("/recommend/tools")
                 || path.endsWith("/ask") || path.endsWith("/agent/tasks") || path.endsWith("/revise"))) {
             return true;

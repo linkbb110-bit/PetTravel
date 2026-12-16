@@ -54,7 +54,8 @@ p { line-height: 1.65; }
     letter-spacing: -.055em;
 }
 .brand-mark { flex: 0 0 42px; width: 42px; height: 42px; border-radius: 12px; background: var(--accent) url("./favicon.png") center / cover; }
-nav { display: flex; align-items: stretch; justify-content: center; gap: clamp(16px, 3.8vw, 54px); }
+nav { display: flex; min-width: 0; flex-wrap: wrap; align-items: stretch; justify-content: center;
+    column-gap: clamp(12px, 2vw, 30px); row-gap: 0; }
 nav a {
     position: relative;
     min-height: 48px;
@@ -240,7 +241,7 @@ dialog::backdrop { background: #102e2499; }
     .header-inner { grid-template-columns: 1fr max-content; gap: 0 10px; padding-top: 9px; }
     .brand { gap: 8px; }
     .brand-mark { flex-basis: 34px; width: 34px; height: 34px; border-radius: 9px; }
-    nav { grid-column: 1 / -1; grid-row: 2; gap: 9px; justify-content: space-between; }
+    nav { grid-column: 1 / -1; grid-row: 2; gap: 0 12px; justify-content: flex-start; }
     nav a { font-size: .86rem; min-height: 45px; }
     .account-name { max-width: 88px; font-size: .85rem; }
     .account .button { padding-inline: 10px; min-height: 36px; }

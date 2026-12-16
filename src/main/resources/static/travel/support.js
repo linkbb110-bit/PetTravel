@@ -18,8 +18,16 @@ export async function supportPage(session, signal, showDialog, closeDialog) {
         node('p', {}, '未支付订单可从「我的订单」取消。已支付订单按页面可用操作提交退款申请，'
             + '审核结果与到账状态以退款明细为准。'));
     await load();
+    const feedback = node('p', { class: 'form-error', role: 'status' });
+    const reload = button('刷新工单', async () => {
+        feedback.textContent = '';
+        reload.disabled = true;
+        try { await load(); }
+        catch (problem) { if (!signal.aborted) feedback.textContent = problem.message; }
+        finally { reload.disabled = false; }
+    });
     return node('div', { class: 'page-section' }, heading('帮助与客服', null,
-        button('创建客服工单', open, 'primary')), details, list);
+        node('div', { class: 'actions' }, reload, button('创建客服工单', open, 'primary'))), details, feedback, list);
 
     async function load() {
         const records = await request(base, { session, signal });
