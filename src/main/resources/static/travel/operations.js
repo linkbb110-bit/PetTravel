@@ -1,4 +1,5 @@
 import { request } from './api.js';
+import { downloadProof } from './member.js';
 import { button, empty, field, form, heading, input, link, node, option, price } from './ui.js';
 
 const prefix = 'admin/operations';
@@ -138,14 +139,14 @@ export async function operationsPage(session, signal, showDialog, closeDialog) {
 
     async function orders(sessionId) {
         const query = sessionId ? '?session=' + encodeURIComponent(sessionId) : '';
-        return collection(prefix + '/orders' + query, order => row(order.routeTitle || '历史订单',
-            '#' + order.id + ' · ' + orderStates[order.status] + ' · 用户 #' + order.userId + ' · 宠物 #' + order.petId,
-            order.status === 1 && button('核销订单', () => showDialog('核销订单 #' + order.id,
-                form([], '确认核销', async () => {
-                    await request(prefix + '/orders/' + order.id + '/complete', { ...context, method: 'POST' });
-                    closeDialog();
-                    await load();
-                })))));
+        return node('section', { class: 'data-list' }, button('核验签到凭证', () => showDialog('核验签到凭证',
+            form([field('签到码', input('code', { required: true, maxlength: 85 }))], '确认核销', async data => {
+                const id = await request(prefix + '/check-in', { ...context, method: 'POST', body: { code: data.code.trim() } });
+                await load();
+                showDialog('已完成核销', node('p', {}, '订单 #' + id));
+            })), 'primary'),
+            await collection(prefix + '/orders' + query, order => row(order.routeTitle || '历史订单',
+                '#' + order.id + ' · ' + orderStates[order.status] + ' · 用户 #' + order.userId + ' · 宠物 #' + order.petId)));
     }
 
     async function users() {
@@ -180,7 +181,10 @@ export async function operationsPage(session, signal, showDialog, closeDialog) {
 
     function qualifications() {
         return collection(prefix + '/qualifications', record => row(record.petName,
-            record.evidence, button('审核资质', () => showDialog('审核资质 · ' + record.petName, form([
+            record.evidence, record.fileId && button('下载资质附件', () => {
+                void downloadProof(session, signal, record.fileId).catch(problem => { error.textContent = problem.message; });
+            }),
+            button('审核资质', () => showDialog('审核资质 · ' + record.petName, form([
                 field('审核结果', node('select', { name: 'approve' }, option('true', '通过'), option('false', '驳回'))),
                 field('审核说明', input('note', { maxlength: 300, required: true }))
             ], '提交审核', async data => {

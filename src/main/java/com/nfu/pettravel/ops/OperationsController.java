@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @Validated
@@ -95,7 +96,7 @@ class OperationsController {
 
     @PostMapping("/api/pets/{id}/qualification")
     ApiResponse<PetQualifications.Qualification> submit(@PathVariable @Positive long id, @Valid @RequestBody Evidence body) {
-        return ApiResponse.success(qualifications.submit(actor(), id, body.note().strip()));
+        return ApiResponse.success(qualifications.submit(actor(), id, body.note().strip(), body.fileId()));
     }
 
     @AdminOnly
@@ -120,6 +121,6 @@ class OperationsController {
     }
 
     record UserChange(@NotNull Boolean enabled, @NotNull @Min(0) @Max(1) Integer role) { }
-    record Evidence(@NotBlank @Size(max = 300) String note) { }
+    record Evidence(@NotBlank @Size(max = 300) String note, UUID fileId) { }
     record Review(@Positive int revision, @NotNull Boolean approve, @NotBlank @Size(max = 300) String note) { }
 }

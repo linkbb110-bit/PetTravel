@@ -7,6 +7,7 @@ import { knowledgeAdminPage } from './knowledge-admin.js';
 import { citationItem } from './knowledge-view.js';
 import { supportPage, supportAdminPage } from './support.js';
 import { operationsPage } from './operations.js';
+import { favoritesPage, profilePage, noticesPage, qualificationDialog, memberOrderActions, routeReviews } from './member.js';
 
 const page = document.querySelector('#page');
 const hero = document.querySelector('#hero');
@@ -20,9 +21,11 @@ const knowledgeNav = document.querySelector('[data-screen="knowledge"]');
 const supportAdminNav = document.querySelector('[data-screen="support-admin"]');
 const operationsNav = document.querySelector('[data-screen="operations"]');
 const screens = { routes: showRoutes, pets: showPets, orders: showOrders, assistant: showAssistant,
-    transactions: showTradeAdmin, knowledge: showKnowledgeAdmin, support: showSupport, 'support-admin': showSupportAdmin, operations: showOperations };
+    transactions: showTradeAdmin, knowledge: showKnowledgeAdmin, support: showSupport, 'support-admin': showSupportAdmin, operations: showOperations,
+    favorites: showFavorites, profile: showProfile, notices: showNotices };
 const titles = { routes: '探索路线', pets: '我的宠物', orders: '我的订单', assistant: 'AI 出行助手',
-    transactions: '交易管理', knowledge: '知识库管理', support: '帮助与客服', 'support-admin': '客服工作台', operations: '运营工作台' };
+    transactions: '交易管理', knowledge: '知识库管理', support: '帮助与客服', 'support-admin': '客服工作台', operations: '运营工作台',
+    favorites: '我的收藏', profile: '个人中心', notices: '消息中心' };
 const defaultTradeCapabilities = { demoPaymentsEnabled: false, transactionAdmin: false };
 const orderLabels = ['待支付', '已支付', '已取消', '已完成'];
 const art = ['woods', 'hills', 'lake'];
@@ -71,7 +74,7 @@ document.querySelector('#explore-button').addEventListener('click', () => {
 
 function drawAccount(session) {
     account.replaceChildren(...(session ? [
-        node('span', { class: 'account-name', title: session.username }, session.username),
+        link(session.username, '#profile', 'plain'),
         button('退出', () => {
             saveSession(null);
             if (dialog.open) dialog.close();
@@ -164,7 +167,15 @@ function routeCard(route, index, session, recommend = false) {
             hasSession && node('p', { class: 'info' },
                 travelPeriod(route.startsAt, route.endsAt) + ' · 剩余 ' + route.availableStock),
             node('div', { class: 'route-actions' }, node('strong', { class: 'price' }, price(route.price)),
-                button(hasSession ? '查看场次' : '查看路线', () => showBooking(route, session)))));
+                button(hasSession ? '查看场次' : '查看路线', () => showBooking(route, session))),
+            !recommend && node('div', { class: 'actions' },
+                button('收藏路线', async () => {
+                    try {
+                        await request('favorites/' + (route.id ?? route.routeId), { method: 'POST', session });
+                        notify('已收藏，可在「我的收藏」查看。');
+                    } catch (error) { notify(error.message); }
+                }, 'plain'),
+                button('查看评价', () => { void routeReviews(route, session, memberActions()); }, 'plain'))));
 }
 
 async function showRoutes(session, signal) {
@@ -320,39 +331,43 @@ function showBooking(route, session) {
 async function showPets(session, signal) {
     if (!session) return node('div', { class: 'page-section' }, heading('我的宠物'),
         signInPrompt('登录后创建和管理自己的宠物档案。'));
-    const pets = await request('pets', { session, signal });
+    const [pets, accountProfile] = await Promise.all([
+        request('pets', { session, signal }), request('member/profile', { session, signal })
+    ]);
     const items = pets.map(pet => node('article', { class: 'data-row' },
         node('div', { class: 'pet-avatar', 'aria-hidden': 'true' }, Array.from(pet.name)[0] || '宠'),
         node('div', { class: 'row-main' }, node('h3', {}, pet.name),
             node('p', {}, pet.breed + ' · ' + pet.age + ' 个月'),
             pet.characterTags && node('p', { class: 'pet-tags' }, pet.characterTags)),
         node('span', { class: 'state ' + (pet.vaccineStatus === 1 ? 'positive' : '') },
-            pet.vaccineStatus === 1 ? '疫苗已完成' : '疫苗未完成'),
-        node('div', { class: 'actions' }, button('编辑', () => showPetForm(session, pet)),
+            pet.vaccineStatus === 1 ? '资质有效' : '资质待完善'),
+        node('div', { class: 'actions' }, button('编辑', () => showPetForm(session, pet, accountProfile.reviewRequired)),
+            button('疫苗资质', () => { void qualificationDialog(session, signal, pet, memberActions()); }),
             button('删除', () => confirmPetDelete(session, pet), 'plain danger'))));
-    const add = () => showPetForm(session);
+    const add = () => showPetForm(session, undefined, accountProfile.reviewRequired);
     return node('div', { class: 'page-section' }, heading('我的宠物', '预约前请如实填写宠物档案。',
         button('添加宠物', add, 'primary')),
         items.length ? node('div', { class: 'data-list' }, ...items)
             : empty('还没有宠物档案', '添加宠物后即可为它预约路线。', button('添加第一只宠物', add, 'primary')));
 }
 
-function showPetForm(session, pet) {
+function showPetForm(session, pet, reviewRequired) {
     const fields = [
         node('div', { class: 'field-pair' },
             field('昵称', input('name', { value: pet?.name, required: true, maxlength: 50 })),
             field('品种', input('breed', { value: pet?.breed, required: true, maxlength: 50 }))),
         node('div', { class: 'field-pair' },
             field('年龄（月）', input('age', { type: 'number', min: 0, max: 600, step: 1, required: true, value: pet?.age })),
-            field('疫苗状态', node('select', { name: 'vaccineStatus' },
-                option('0', '未完成', pet?.vaccineStatus !== 1), option('1', '已完成', pet?.vaccineStatus === 1)))),
+            reviewRequired ? node('p', {}, '保存档案后提交疫苗资质审核。')
+                : field('疫苗状态', node('select', { name: 'vaccineStatus' },
+                    option('0', '未完成', pet?.vaccineStatus !== 1), option('1', '已完成', pet?.vaccineStatus === 1)))),
         field('性格与备注（选填）', node('textarea', { name: 'characterTags', maxlength: 1000, rows: 3 },
             pet?.characterTags ?? ''))
     ];
     showDialog(pet ? '编辑宠物档案' : '添加宠物', form(fields, '保存档案', async data => {
         const body = {
             name: data.name.trim(), breed: data.breed.trim(), age: Number(data.age),
-            vaccineStatus: Number(data.vaccineStatus), characterTags: data.characterTags.trim(),
+            vaccineStatus: reviewRequired ? 0 : Number(data.vaccineStatus), characterTags: data.characterTags.trim(),
             avatarUrl: pet?.avatarUrl ?? null
         };
         if (!body.name || !body.breed) throw new Error('昵称和品种都不能为空。');
@@ -421,7 +436,9 @@ async function showOrders(session, signal, capabilities) {
                 node('span', { class: 'state ' + (pending ? 'pending' : order.orderStatus === 2 ? '' : 'positive') },
                     order.paymentPolicy === 'FREE' && order.orderStatus === 1 ? '已确认'
                         : orderLabels[order.orderStatus] || '未知状态'),
-                orderTradeActions(order, session, capabilities, { showDialog, dialog, refresh, notify })));
+                node('div', { class: 'form-stack' },
+                    orderTradeActions(order, session, capabilities, { showDialog, dialog, refresh, notify }),
+                    memberOrderActions(order, session, signal, memberActions()))));
         }
     }
     addOrders(firstPage);
@@ -429,6 +446,22 @@ async function showOrders(session, signal, capabilities) {
         button('刷新订单', refresh, 'plain')),
         firstPage.orders.length ? list : empty('还没有预约', '找到喜欢的路线后，可以在这里查看预约。', link('探索路线', '#routes', 'primary')),
         message, node('div', { class: 'more' }, loadMore));
+}
+
+function memberActions() {
+    return { showDialog, closeDialog: () => dialog.close(), refresh, notify };
+}
+
+function showFavorites(session, signal) {
+    return session ? favoritesPage(session, signal, routeCard) : signInPrompt('登录后查看收藏。');
+}
+
+function showProfile(session, signal) {
+    return session ? profilePage(session, signal, memberActions()) : signInPrompt('登录后管理个人资料。');
+}
+
+function showNotices(session, signal) {
+    return session ? noticesPage(session, signal) : signInPrompt('登录后查看出行提醒。');
 }
 
 async function showOperations(session, signal, capabilities) {

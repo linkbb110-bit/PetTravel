@@ -50,6 +50,7 @@ pettravel:
         top-k: ${PETTRAVEL_KB_TOP_K:4}
         similarity-threshold: ${PETTRAVEL_KB_THRESHOLD:0.45}
   members:
+    files: ${PETTRAVEL_MEMBER_FILES:.local/member-files}
     review-required: ${PETTRAVEL_PET_REVIEW_REQUIRED:false}
   jwt:
     secret: ${JWT_SECRET}

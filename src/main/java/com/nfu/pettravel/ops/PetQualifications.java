@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 class PetQualifications {
@@ -24,14 +25,24 @@ class PetQualifications {
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public Qualification submit(long owner, long petId, String evidence) {
+        return submit(owner, petId, evidence, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public Qualification submit(long owner, long petId, String evidence, UUID file) {
         // 审核、修改资质和场次预约均先锁宠物行，避免预约与资格撤销交错。
         requirePet(petId, owner, true);
+        String fileId = file == null ? null : file.toString();
+        if (fileId != null && jdbc.queryForList("SELECT id FROM member_file WHERE id=? AND user_id=?",
+                String.class, fileId, owner).isEmpty()) {
+            throw new BusinessException(ErrorCode.FILE_INVALID, "资质附件不存在");
+        }
         jdbc.update("""
-                INSERT INTO pet_qualification(pet_id,revision,evidence_note,state,submitted_at)
-                VALUES (?,1,?,'PENDING',UTC_TIMESTAMP(6))
-                ON DUPLICATE KEY UPDATE revision=revision+1,evidence_note=?,state='PENDING',
+                INSERT INTO pet_qualification(pet_id,revision,evidence_note,file_id,state,submitted_at)
+                VALUES (?,1,?,?,'PENDING',UTC_TIMESTAMP(6))
+                ON DUPLICATE KEY UPDATE revision=revision+1,evidence_note=?,file_id=?,state='PENDING',
                     reviewer_id=NULL,decision_note=NULL,reviewed_at=NULL,submitted_at=UTC_TIMESTAMP(6)
-                """, petId, evidence, evidence);
+                """, petId, evidence, fileId, evidence, fileId);
         credential(petId, 0);
         return find(petId);
     }
@@ -85,9 +96,9 @@ class PetQualifications {
     private Qualification qualification(ResultSet rs, int row) throws SQLException {
         return new Qualification(rs.getString("pet_id"), rs.getString("user_id"), rs.getString("name"),
                 rs.getInt("revision"), rs.getString("evidence_note"), rs.getString("state"),
-                rs.getString("decision_note"), rs.getObject("submitted_at", LocalDateTime.class));
+                rs.getString("decision_note"), rs.getString("file_id"), rs.getObject("submitted_at", LocalDateTime.class));
     }
 
     record Qualification(String petId, String userId, String petName, int revision, String evidence,
-                         String state, String decision, LocalDateTime submittedAtUtc) { }
+                         String state, String decision, String fileId, LocalDateTime submittedAtUtc) { }
 }
