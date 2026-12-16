@@ -4,9 +4,11 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -16,12 +18,18 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,6 +49,7 @@ class KnowledgeIndexContainersTest {
     static void migrateEmptyDatabase() {
         data = new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
         Flyway.configure().dataSource(data).load().migrate();
+        new JdbcTemplate(data).execute("CREATE TABLE kb_claim_retry_probe (id INT PRIMARY KEY,touches INT NOT NULL) ENGINE=InnoDB");
     }
 
     @Test
@@ -72,6 +81,189 @@ class KnowledgeIndexContainersTest {
         assertThat(f.jdbc().queryForObject("SELECT COUNT(*) FROM kb_chunk WHERE version_id=?", Integer.class,
                 upload.version().toString())).isZero();
     }
+
+    @Test
+    void liveLeaseLockDoesNotBlockExpirySweepOrOtherClaims() throws Exception {
+        var f = fixture();
+        var live = upload(f, null, "正在续租的任务");
+        var exhausted = upload(f, null, "已经耗尽重试次数的任务");
+        var pending = upload(f, null, "另一个可以认领的任务");
+        var blocked = f.jdbc().update("""
+                UPDATE kb_job SET state='RUNNING',attempts=1,lease_until=UTC_TIMESTAMP(6)+INTERVAL 10 MINUTE
+                WHERE version_id=?
+                """, live.version().toString());
+        assertThat(blocked).isOne();
+        expire(f, exhausted, 4);
+        var pool = Executors.newFixedThreadPool(3);
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try {
+            var holder = pool.submit(() -> new TransactionTemplate(f.manager()).executeWithoutResult(status -> {
+                f.jdbc().queryForObject("SELECT version_id FROM kb_job WHERE version_id=? FOR UPDATE",
+                        String.class, live.version().toString());
+                locked.countDown();
+                await(release);
+            }));
+            await(locked);
+            var work = pool.submit(f.worker()::indexOne);
+            var maintenance = pool.submit(f.worker()::maintenance);
+            assertThat(work.get(10, TimeUnit.SECONDS)).isTrue();
+            maintenance.get(10, TimeUnit.SECONDS);
+            assertThat(job(f, live)).containsEntry("state", "RUNNING").containsEntry("attempts", 1);
+            assertThat(job(f, exhausted)).containsEntry("state", "FAILED").containsEntry("error_code", "LEASE_EXPIRED");
+            assertThat(job(f, pending)).containsEntry("state", "READY").containsEntry("attempts", 1);
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void separateWorkersRepeatedlyClaimDistinctJobsOnce() throws Exception {
+        var f = fixture();
+        var pool = Executors.newFixedThreadPool(4);
+        try {
+            for (int round = 0; round < 8; round++) {
+                var jobs = new ArrayList<KnowledgeCatalog.Upload>();
+                for (int slot = 0; slot < 4; slot++) {
+                    jobs.add(upload(f, null, "并发索引任务 " + round + "-" + slot));
+                }
+                var ready = new CountDownLatch(4);
+                var start = new CountDownLatch(1);
+                var runs = new ArrayList<Future<Boolean>>();
+                for (int slot = 0; slot < 4; slot++) {
+                    runs.add(pool.submit(() -> {
+                        ready.countDown();
+                        await(start);
+                        return f.worker().indexOne();
+                    }));
+                }
+                await(ready);
+                start.countDown();
+                for (var run : runs) {
+                    assertThat(run.get(10, TimeUnit.SECONDS)).isTrue();
+                }
+                for (var upload : jobs) {
+                    assertThat(job(f, upload)).containsEntry("state", "READY").containsEntry("attempts", 1);
+                    assertThat(f.vectors().count(f.embedding().profile(), generation(f, upload))).isOne();
+                }
+                assertThat(f.worker().indexOne()).isFalse();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void exhaustedLeaseFailsWithoutAnyClaimableJob() {
+        var f = fixture();
+        var upload = upload(f, null, "重启后也必须清理的过期任务");
+        expire(f, upload, 4);
+        f.worker().maintenance();
+        assertThat(job(f, upload)).containsEntry("state", "FAILED").containsEntry("attempts", 4)
+                .containsEntry("error_code", "LEASE_EXPIRED").containsEntry("lease_until", null);
+        assertThat(f.worker().indexOne()).isFalse();
+    }
+
+    @Test
+    void expiredWorkerCannotOverwriteGenerationRecoveredByNewWorker() throws Exception {
+        var f = fixture();
+        var upload = upload(f, null, "租约恢复的出行资料");
+        var encoding = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var stale = new ManagedEmbedding(f.embedding().profile(), text -> {
+            encoding.countDown();
+            await(resume);
+            return f.embedding().encode(text);
+        });
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var old = pool.submit(f.worker(f.jdbc(), stale, f.vectors())::indexOne);
+            await(encoding);
+            UUID oldGeneration = generation(f, upload);
+            expire(f, upload, 1);
+            assertThat(f.worker().indexOne()).isTrue();
+            UUID current = generation(f, upload);
+            assertThat(current).isNotEqualTo(oldGeneration);
+            f.catalog().publish(801, upload.document(), upload.version());
+            resume.countDown();
+            assertThat(old.get(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(job(f, upload)).containsEntry("state", "READY").containsEntry("attempts", 2);
+            assertThat(active(f, upload)).isEqualTo(upload.version().toString());
+            assertThat(generation(f, upload)).isEqualTo(current);
+            assertThat(f.vectors().count(f.embedding().profile(), current)).isOne();
+            assertThat(f.vectors().count(f.embedding().profile(), oldGeneration)).isZero();
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void deadlockedClaimRollsBackBeforeRetryAndIndexesOnlyOnce() throws Exception {
+        var f = fixture();
+        var upload = upload(f, null, "认领死锁后安全重试");
+        String version = upload.version().toString();
+        f.jdbc().update("""
+                INSERT INTO kb_claim_retry_probe(id,touches) VALUES
+                (1,0),(2,0),(3,0),(4,0),(5,0),(6,0),(7,0),(8,0)
+                """);
+        var lockedProbe = new CountDownLatch(1);
+        var firstInsert = new CountDownLatch(1);
+        var firstGeneration = new AtomicReference<String>();
+        var encodes = new AtomicInteger();
+        var deadlock = new AtomicReference<SQLException>();
+        var access = new JdbcTemplate(data) {
+            @Override
+            public int update(String sql, Object... args) {
+                int changed = super.update(sql, args);
+                if (sql.stripLeading().startsWith("INSERT INTO kb_generation")
+                        && firstGeneration.compareAndSet(null, args[0].toString())) {
+                    firstInsert.countDown();
+                    try {
+                        super.update("UPDATE kb_claim_retry_probe SET touches=touches+1 WHERE id=1");
+                    } catch (DataAccessException error) {
+                        if (error.getMostSpecificCause() instanceof SQLException cause) {
+                            deadlock.set(cause);
+                        }
+                        throw error;
+                    }
+                }
+                return changed;
+            }
+        };
+        var model = new ManagedEmbedding(f.embedding().profile(), text -> {
+            encodes.incrementAndGet();
+            return f.embedding().encode(text);
+        });
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var blocker = pool.submit(() -> new TransactionTemplate(f.manager()).executeWithoutResult(status -> {
+                // 多次实际写入使 InnoDB 选择工作器作为较小事务的死锁牺牲者。
+                f.jdbc().update("UPDATE kb_claim_retry_probe SET touches=touches+1 WHERE id BETWEEN 1 AND 8");
+                lockedProbe.countDown();
+                await(firstInsert);
+                f.jdbc().queryForObject("SELECT version_id FROM kb_job WHERE version_id=? FOR UPDATE", String.class,
+                        version);
+            }));
+            await(lockedProbe);
+            assertThat(f.worker(access, model, f.vectors()).indexOne()).isTrue();
+            blocker.get(10, TimeUnit.SECONDS);
+            assertThat((Throwable) deadlock.get()).isNotNull();
+            assertThat(deadlock.get().getErrorCode()).isEqualTo(1213);
+            assertThat(deadlock.get().getSQLState()).isEqualTo("40001");
+            assertThat(f.jdbc().queryForObject("SELECT COUNT(*) FROM kb_generation WHERE id=?", Integer.class,
+                    firstGeneration.get())).isZero();
+            assertThat(job(f, upload)).containsEntry("state", "READY").containsEntry("attempts", 1);
+            assertThat(encodes.get()).isOne();
+            assertThat(f.vectors().count(f.embedding().profile(), generation(f, upload))).isOne();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
 
     @Test
     void failedEmbeddingAndUnavailableVectorBackendKeepOldPublishedVersion() {
@@ -177,6 +369,23 @@ class KnowledgeIndexContainersTest {
         assertThat(generation(f, upload)).isNotEqualTo(prior);
         assertThat(f.vectors().count(f.embedding().profile(), generation(f, upload))).isOne();
     }
+
+    private static void expire(Fixture f, KnowledgeCatalog.Upload upload, int attempts) {
+        assertThat(f.jdbc().update("""
+                UPDATE kb_job SET state='RUNNING',attempts=?,lease_until=UTC_TIMESTAMP(6)-INTERVAL 5 SECOND
+                WHERE version_id=?
+                """, attempts, upload.version().toString())).isOne();
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while coordinating database concurrency", interrupted);
+        }
+    }
+
 
     private Fixture fixture() {
         var jdbc = new JdbcTemplate(data);
