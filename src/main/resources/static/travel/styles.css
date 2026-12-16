@@ -130,6 +130,13 @@ nav a[aria-current]::after { content: ""; position: absolute; left: 0; right: 0;
 .plain:hover:not(:disabled) { background: var(--pale); }
 .danger { color: var(--error); }
 .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ops-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,190px),1fr)); gap: 12px; }
+.ops-cards .data-row { border: 1px solid var(--line); border-radius: 12px; }
+.ops-cards strong { font-size: 1.35rem; color: var(--accent-dark); }
+.travel-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.route-card .route-summary > .actions { margin-top: 8px; }
+input[readonly] { background: var(--pale); }
+.form-stack .field textarea { min-width: 0; width: 100%; max-width: 100%; }
 .page-section { margin-block: clamp(28px, 4vw, 53px) 58px; }
 .page-heading {
     display: flex;

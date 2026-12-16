@@ -1,0 +1,131 @@
+name: pettravel-v1
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: pettravel_v1
+      MYSQL_USER: pettravel
+      MYSQL_PASSWORD: ${PETTRAVEL_DEMO_DB_PASSWORD:?generate demo environment first}
+      TZ: UTC
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u $$MYSQL_USER -D $$MYSQL_DATABASE -e 'SELECT 1'"]
+      interval: 4s
+      timeout: 4s
+      retries: 25
+  redis:
+    image: redis:7.4-alpine
+    volumes:
+      - redis-data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+  qdrant:
+    image: qdrant/qdrant:v1.16.3
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/6333; printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3; read -r line <&3; [[ \"$$line\" == *' 200 '* ]]"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  app:
+    image: eclipse-temurin:17-jre-alpine
+    init: true
+    command: ["java", "-jar", "/opt/pettravel.jar"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    environment:
+      TZ: UTC
+      DB_URL: jdbc:mysql://mysql:3306/pettravel_v1?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=UTC
+      DB_USER: pettravel
+      DB_PASSWORD: ${PETTRAVEL_DEMO_DB_PASSWORD}
+      REDIS_HOST: redis
+      SPRING_DATA_REDIS_TIMEOUT: 2s
+      SPRING_FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/session-cutover
+      SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE: 3MB
+      SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE: 4MB
+      JWT_SECRET: ${PETTRAVEL_DEMO_JWT_SECRET:?generate demo environment first}
+      PETTRAVEL_DEMO_BOOTSTRAP: "true"
+      PETTRAVEL_DEMO_USERNAME: ${PETTRAVEL_DEMO_USERNAME:-demo_admin}
+      PETTRAVEL_DEMO_PASSWORD: ${PETTRAVEL_DEMO_PASSWORD:?generate demo environment first}
+      PETTRAVEL_SESSIONS_BOOKING_MODE: SESSION
+      PETTRAVEL_PET_REVIEW_REQUIRED: "true"
+      PETTRAVEL_MEMBER_FILES: /data/member
+      PETTRAVEL_TRADE_MODE: GATEWAY
+      PETTRAVEL_TRADE_SIMULATOR_URL: http://127.0.0.1:18089
+      PETTRAVEL_TRADE_PROVIDER_ACCOUNT: pettravel-v1
+      PETTRAVEL_TRADE_SIMULATOR_KEY: ${PETTRAVEL_DEMO_SIMULATOR_KEY:?generate demo environment first}
+      PETTRAVEL_TRADE_WEBHOOK_SECRET: ${PETTRAVEL_DEMO_WEBHOOK_SECRET:?generate demo environment first}
+      PETTRAVEL_AI_ENABLED: "false"
+      PETTRAVEL_AI_KNOWLEDGE_ENABLED: "true"
+      PETTRAVEL_AI_REQUESTS_PER_MINUTE: "45"
+      PETTRAVEL_KB_ENABLED: "true"
+      PETTRAVEL_KB_DETERMINISTIC: "true"
+      PETTRAVEL_KB_QDRANT_URL: http://qdrant:6333
+      PETTRAVEL_KB_FILES: /data/knowledge
+      ALIYUN_OSS_ENDPOINT: http://127.0.0.1:9
+      ALIYUN_OSS_ACCESS_KEY_ID: local-placeholder
+      ALIYUN_OSS_ACCESS_KEY_SECRET: local-placeholder
+      ALIYUN_OSS_BUCKET_NAME: local-placeholder
+    ports:
+      - "127.0.0.1:${PETTRAVEL_DEMO_PORT:-18080}:8080"
+      - "127.0.0.1:18089:18090"
+    volumes:
+      - type: bind
+        source: ${PETTRAVEL_APP_JAR:-./target/pettravel-0.0.1-SNAPSHOT.jar}
+        target: /opt/pettravel.jar
+        read_only: true
+        bind:
+          create_host_path: false
+      - app-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/internal/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+  simulator:
+    image: node:22-alpine
+    init: true
+    network_mode: "service:app"
+    depends_on:
+      app:
+        condition: service_started
+        restart: true
+    command: ["node", "/opt/payment-simulator.cjs"]
+    environment:
+      PETTRAVEL_TRADE_PROVIDER_ACCOUNT: pettravel-v1
+      PETTRAVEL_TRADE_SIMULATOR_KEY: ${PETTRAVEL_DEMO_SIMULATOR_KEY}
+      PETTRAVEL_TRADE_WEBHOOK_SECRET: ${PETTRAVEL_DEMO_WEBHOOK_SECRET}
+      PETTRAVEL_TRADE_SIMULATOR_PORT: "18089"
+      PETTRAVEL_TRADE_CHECKOUT_LISTEN_PORT: "18090"
+      PETTRAVEL_TRADE_CALLBACK_URL: http://127.0.0.1:8080/api/payments/webhooks/simulator
+      PETTRAVEL_TRADE_SIMULATOR_STATE: /data/payments.json
+    volumes:
+      - ./scripts/payment-simulator.cjs:/opt/payment-simulator.cjs:ro
+      - simulator-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18089/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  mysql-data:
+  redis-data:
+  qdrant-data:
+  app-data:
+  simulator-data:

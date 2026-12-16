@@ -24,6 +24,11 @@ jobs:
           java-version: '17'
           distribution: temurin
           cache: maven
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Frontend verification
+        run: node --test scripts/*-web.test.mjs scripts/ai-acceptance-proxy.test.mjs
       - name: Check Docker
         run: docker info --format '{{.ServerVersion}}'
       - name: Test and package

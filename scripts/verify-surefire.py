@@ -9,7 +9,16 @@ REQUIRED_CONTAINER_SUITES = {
     "com.nfu.pettravel.migration.RouteSessionMysqlMigrationTest": 11,
     "com.nfu.pettravel.service.ExternalRedisMysqlInventoryIntegrationTest": 4,
     "com.nfu.pettravel.service.OrderPaymentDeadlineMysqlRedisIntegrationTest": 26,
-    "com.nfu.pettravel.service.SessionBookingMysqlRedisIntegrationTest": 40,
+    "com.nfu.pettravel.service.SessionBookingMysqlRedisIntegrationTest": 46,
+    "com.nfu.pettravel.ai.agent.AgentMigrationTest": 1,
+    "com.nfu.pettravel.ai.agent.AgentProposalMysqlTest": 2,
+    "com.nfu.pettravel.ai.assistant.AssistantMysqlTest": 3,
+    "com.nfu.pettravel.ai.knowledge.managed.KnowledgeCatalogMysqlTest": 2,
+    "com.nfu.pettravel.ai.knowledge.managed.KnowledgeIndexContainersTest": 5,
+    "com.nfu.pettravel.ai.knowledge.managed.QdrantKnowledgeStoreTest": 1,
+    "com.nfu.pettravel.support.SupportTicketMigrationTest": 1,
+    "com.nfu.pettravel.ops.OperationsMigrationTest": 1,
+    "com.nfu.pettravel.member.MemberMigrationTest": 1,
     "com.nfu.pettravel.service.GatewayPaymentMysqlRedisIntegrationTest": 29,
 }
 
@@ -25,6 +34,9 @@ def main(report_dir: Path) -> None:
     print("Full suite:", ", ".join(f"{key}={value}" for key, value in totals.items()))
     if totals["tests"] < 1 or any(totals[key] for key in ("failures", "errors", "skipped")):
         raise SystemExit("Expected a nonempty suite with no failures, errors or skips.")
+
+    if totals["tests"] < 394:
+        raise SystemExit("The PET-AI-009 baseline must remain covered.")
 
     for name, minimum in REQUIRED_CONTAINER_SUITES.items():
         reports = [suite for suite in suites if suite.get("name") == name]

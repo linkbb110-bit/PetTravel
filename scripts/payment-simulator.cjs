@@ -432,4 +432,31 @@ server.keepAliveTimeout = 1_000;
 server.listen(port, '127.0.0.1', () => {
     process.stdout.write('PetTravel 模拟支付网关已在回环地址启动\n');
 });
+// Compose 将收银台端口映射给浏览器。签名回调和交易管理端点继续在回环端口处理。
+const publishedCheckoutPort = Number(process.env.PETTRAVEL_TRADE_CHECKOUT_LISTEN_PORT || 0);
+if (publishedCheckoutPort) {
+    if (!Number.isInteger(publishedCheckoutPort) || publishedCheckoutPort === port
+        || publishedCheckoutPort < 1 || publishedCheckoutPort > 65_535) {
+        throw new Error('公开收银台端口不合法');
+    }
+    const checkoutServer = http.createServer({ maxHeaderSize: 8_192 }, (request, response) => {
+        let pathname;
+        try { pathname = new URL(request.url, 'http://127.0.0.1').pathname; }
+        catch { jsonResponse(response, 400, { message: '收银台请求不合法' }); return; }
+        if (pathname !== '/checkout' || !['GET', 'POST'].includes(request.method)) {
+            jsonResponse(response, 404, { message: '收银台端点不存在' });
+            return;
+        }
+        handle(request, response).catch(error => {
+            if (!response.headersSent && !response.destroyed) {
+                jsonResponse(response, error.status ?? 503, { message: '收银台暂未完成请求' });
+            }
+        });
+    });
+    checkoutServer.headersTimeout = 5_000;
+    checkoutServer.requestTimeout = 5_000;
+    checkoutServer.keepAliveTimeout = 1_000;
+    checkoutServer.listen(publishedCheckoutPort, '0.0.0.0');
+}
+
 setInterval(deliverDue, 200).unref();

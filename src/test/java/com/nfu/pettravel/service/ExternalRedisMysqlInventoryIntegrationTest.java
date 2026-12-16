@@ -69,6 +69,8 @@ class ExternalRedisMysqlInventoryIntegrationTest {
         registry.add("spring.flyway.enabled", () -> "true");
         registry.add("pettravel.order.timeout-scan-initial-delay", () -> "3600000");
         registry.add("pettravel.inventory.recovery-initial-delay", () -> "3600000");
+        // 容量压测固定对账时点，真实对账及持锁竞争由独立用例显式触发。
+        registry.add("pettravel.inventory.reconcile-cron", () -> "-");
     }
 
     @Autowired
@@ -204,6 +206,10 @@ class ExternalRedisMysqlInventoryIntegrationTest {
         String token = inventoryGateway.tryAcquireReconciliationLock(ROUTE_ID);
         assertThat(token).isNotNull();
         try {
+            assertThatThrownBy(() -> bookingOrchestrator.bookWithOrderId(990L, 100_000L, ROUTE_ID, 200_000L))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.INVENTORY_BUSY));
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM appointment_order", Integer.class)).isZero();
             assertThatThrownBy(() -> inventoryGateway.releaseOrder(ROUTE_ID, 991L, 1))
                     .isInstanceOfSatisfying(BusinessException.class,
                             exception -> assertThat(exception.getErrorCode())
