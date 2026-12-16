@@ -38,6 +38,12 @@
           AND is_deleted = 0
     </update>
 
+    <update id="invalidateQualification">
+        UPDATE pet_qualification
+        SET state='INVALIDATED', revision=revision+1
+        WHERE pet_id=#{petId} AND state != 'INVALIDATED'
+    </update>
+
     <update id="logicalDeleteOwned">
         UPDATE pet_info
         SET is_deleted = 1,

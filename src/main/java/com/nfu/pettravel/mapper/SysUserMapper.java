@@ -13,6 +13,14 @@ import java.time.LocalDateTime;
 * @Entity com.nfu.pettravel.entity.SysUser
 */
 public interface SysUserMapper extends BaseMapper<SysUser> {
+    int updatePasswordAndRevoke(@Param("userId") long userId,
+                               @Param("expectedPassword") String expectedPassword,
+                               @Param("newPassword") String newPassword);
+
+    int updateRoleAndRevoke(@Param("userId") long userId, @Param("role") int role);
+
+    int updateStatusAndRevoke(@Param("userId") long userId, @Param("status") int status);
+
     int upgradeLegacyPassword(@Param("userId") long userId,
                               @Param("expectedUpdateTime") LocalDateTime expectedUpdateTime,
                               @Param("newPassword") String newPassword,

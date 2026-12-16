@@ -5,6 +5,7 @@ import com.nfu.pettravel.entity.AppointmentOrder;
 import com.nfu.pettravel.entity.CampRoute;
 import com.nfu.pettravel.entity.PetInfo;
 import com.nfu.pettravel.enums.OrderStatus;
+import com.nfu.pettravel.enums.PaymentPolicy;
 import com.nfu.pettravel.enums.VaccineStatus;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.mapper.AppointmentOrderMapper;
@@ -14,6 +15,9 @@ import com.nfu.pettravel.service.impl.BookingTransactionServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,17 +39,23 @@ class BookingTransactionServiceImplTest {
         routeMapper = mock(CampRouteMapper.class);
         petMapper = mock(PetInfoMapper.class);
         inventoryTaskService = mock(InventoryTaskService.class);
-        service = new BookingTransactionServiceImpl(orderMapper, routeMapper, petMapper, inventoryTaskService);
+        OrderPaymentWindow paymentWindow = mock(OrderPaymentWindow.class);
+        LocalDateTime now = LocalDateTime.of(2026, 12, 10, 9, 0);
+        when(paymentWindow.bookingTime(null)).thenReturn(new OrderPaymentWindow.BookingTime(now, now, now.plusMinutes(15)));
+        when(paymentWindow.policyFor(new BigDecimal("35.00"))).thenReturn(PaymentPolicy.DEMO);
+        service = new BookingTransactionServiceImpl(orderMapper, routeMapper, petMapper, inventoryTaskService, paymentWindow);
     }
 
     @Test
     void shouldAtomicallyDecreaseMysqlAndInsertWaitPayOrder() {
         PetInfo pet = eligiblePet(5L, 3L);
         CampRoute route = openRoute(8L);
+        route.setPrice(new BigDecimal("35.00"));
         when(petMapper.selectById(5L)).thenReturn(pet);
         when(routeMapper.selectById(8L)).thenReturn(route);
         when(orderMapper.countActiveBooking(3L, 8L)).thenReturn(0L);
         when(routeMapper.decreaseStock(8L, 1)).thenReturn(1);
+        when(routeMapper.lockCheckoutSnapshot(8L)).thenReturn(route);
         when(orderMapper.insert(org.mockito.ArgumentMatchers.any())).thenReturn(1);
 
         long orderId = service.createBooking(101L, 3L, 8L, 5L);
@@ -55,6 +65,8 @@ class BookingTransactionServiceImplTest {
         verify(orderMapper).insert(captor.capture());
         assertThat(captor.getValue().getOrderStatus()).isEqualTo(OrderStatus.WAIT_PAY);
         assertThat(captor.getValue().getPetId()).isEqualTo(5L);
+        assertThat(captor.getValue().getOrderAmount()).isEqualByComparingTo("35.00");
+        assertThat(captor.getValue().getPaymentDeadlineAtUtc()).isEqualTo(LocalDateTime.of(2026, 12, 10, 9, 15));
         verify(inventoryTaskService).createReservationConfirmTask(101L, 8L);
     }
 

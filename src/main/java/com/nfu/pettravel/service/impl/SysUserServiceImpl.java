@@ -3,6 +3,7 @@ package com.nfu.pettravel.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.nfu.pettravel.common.ErrorCode;
+import com.nfu.pettravel.common.annotation.AdminOnly;
 import com.nfu.pettravel.dto.UserLoginDTO;
 import com.nfu.pettravel.dto.UserRegisterDTO;
 import com.nfu.pettravel.entity.SysUser;
@@ -10,7 +11,9 @@ import com.nfu.pettravel.enums.UserRole;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.mapper.SysUserMapper;
 import com.nfu.pettravel.service.SysUserService;
+import com.nfu.pettravel.service.TokenAuthenticationService;
 import com.nfu.pettravel.utils.JwtUtils;
+import com.nfu.pettravel.utils.UserContext;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -26,17 +29,20 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     private final SysUserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
+    private final TokenAuthenticationService authenticationService;
     private final boolean legacyPlaintextUpgradeEnabled;
 
     public SysUserServiceImpl(
             SysUserMapper userMapper,
             PasswordEncoder passwordEncoder,
             JwtUtils jwtUtils,
+            TokenAuthenticationService authenticationService,
             @Value("${pettravel.security.legacy-plaintext-upgrade-enabled:false}")
             boolean legacyPlaintextUpgradeEnabled) {
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
         this.jwtUtils = jwtUtils;
+        this.authenticationService = authenticationService;
         this.legacyPlaintextUpgradeEnabled = legacyPlaintextUpgradeEnabled;
     }
 
@@ -59,7 +65,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             throw new BusinessException(ErrorCode.USER_DISABLED);
         }
         UserRole role = current.getRoleType() == null ? UserRole.USER : current.getRoleType();
-        return jwtUtils.generateToken(current.getId(), current.getUsername(), role);
+        return jwtUtils.generateToken(current.getId(), current.getUsername(), role, current.getAuthVersion());
     }
 
     @Override
@@ -81,6 +87,60 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             throw new BusinessException(ErrorCode.USERNAME_EXISTS);
         }
         return user.getId();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void changePassword(String currentPassword, String newPassword) {
+        SysUser user = currentUser();
+        if (newPassword == null || newPassword.isBlank() || newPassword.length() < 8
+                || newPassword.length() > 100 || newPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
+        }
+        if (currentPassword == null || !isBcryptHash(user.getPassword())
+                || !passwordEncoder.matches(currentPassword, user.getPassword())) {
+            throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        if (userMapper.updatePasswordAndRevoke(
+                user.getId(), user.getPassword(), passwordEncoder.encode(newPassword)) != 1) {
+            throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        }
+    }
+
+    @Override
+    @AdminOnly
+    @Transactional(rollbackFor = Exception.class)
+    public boolean changeUserRole(long userId, UserRole role) {
+        requireCurrentAdministrator();
+        if (role == null || userId <= 0) {
+            throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
+        }
+        return userMapper.updateRoleAndRevoke(userId, role.getCode()) == 1;
+    }
+
+    @Override
+    @AdminOnly
+    @Transactional(rollbackFor = Exception.class)
+    public boolean setUserEnabled(long userId, boolean enabled) {
+        requireCurrentAdministrator();
+        if (userId <= 0) {
+            throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
+        }
+        return userMapper.updateStatusAndRevoke(userId, enabled ? 1 : 0) == 1;
+    }
+
+    private void requireCurrentAdministrator() {
+        if (currentUser().getRoleType() != UserRole.ADMIN) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    private SysUser currentUser() {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        return authenticationService.requireEnabledUser(userId);
     }
 
     private boolean passwordMatches(String rawPassword, SysUser user) {

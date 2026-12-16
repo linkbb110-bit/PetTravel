@@ -5,6 +5,7 @@ import com.nfu.pettravel.entity.AppointmentOrder;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.mapper.AppointmentOrderMapper;
 import com.nfu.pettravel.mapper.CampRouteMapper;
+import com.nfu.pettravel.mapper.RouteSessionMapper;
 import com.nfu.pettravel.service.impl.OrderCancellationTransactionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,8 @@ class OrderCancellationTransactionServiceTest {
         orderMapper = mock(AppointmentOrderMapper.class);
         routeMapper = mock(CampRouteMapper.class);
         inventoryTaskService = mock(InventoryTaskService.class);
-        service = new OrderCancellationTransactionService(orderMapper, routeMapper, inventoryTaskService);
+        service = new OrderCancellationTransactionService(orderMapper, routeMapper,
+                mock(RouteSessionMapper.class), inventoryTaskService, mock(OrderPaymentWindow.class));
     }
 
     @Test

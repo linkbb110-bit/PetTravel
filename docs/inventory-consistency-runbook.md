@@ -42,8 +42,8 @@ MySQL 是库存最终事实来源。所有定时对账、管理员初始化以�
 
 1. 备份数据库。
 2. 只读执行 [`PRECHECK_V20260822.sql`](../src/main/resources/db/predeploy/PRECHECK_V20260822.sql)，处理活跃重复订单、非法库存和明文密码统计；任何返回的异常行都必须先解决。
-3. 确认当前数据库是项目既有基线结构。首次接管非空库时，`baseline-on-migrate=true` 会写入版本 `0`，然后顺序执行 `V20260822.01` 至 `V20260822.07`。
-4. 先在数据库副本或预发布环境启动并检查 `flyway_schema_history` 七个版本均为成功，再进入生产维护窗口。不要对已部分人工执行过同名改动的库直接启动；应先核对 `information_schema` 并修复 Flyway 基线。
+3. 确认当前数据库是项目既有基线结构。首次接管非空库时，`baseline-on-migrate=true` 会写入版本 `0`，然后顺序执行 `V20260822.01` 至 `V20260822.07` 及 `V20261119.02`（用户认证版本）；若发布分支还包含收藏 .01，则按实际版本顺序一起执行。
+4. 先在数据库副本或预发布环境启动并检查 `flyway_schema_history` 本分支八个版本均为成功（另含收藏时为九个），再进入生产维护窗口。不要对已部分人工执行过同名改动的库直接启动；应先核对 `information_schema` 并修复 Flyway 基线。
 5. 生产保持 `FLYWAY_ENABLED=true`。只有由独立发布系统执行迁移时才设置为 `false`，且必须由该系统维护等价的版本历史和校验。
 
 关键环境变量：
@@ -57,7 +57,7 @@ MySQL 是库存最终事实来源。所有定时对账、管理员初始化以�
 
 ## WebSocket 鉴权
 
-管理员通知端点为 `/ws/admin`，只接受 ADMIN JWT，不接受 URL 查询参数。非浏览器客户端使用 `Authorization: Bearer <jwt>`；浏览器使用 `new WebSocket(url, ["bearer", jwt])`，服务端只协商 `bearer` 子协议。应用日志不会输出完整 JWT 或消息正文。
+管理员通知端点为 `/ws/admin`，要求 JWT 对应的数据库当前用户为 ADMIN，不信任 JWT 角色快照，不接受 URL 查询参数。非浏览器客户端使用 `Authorization: Bearer <jwt>`；浏览器使用 `new WebSocket(url, ["bearer", jwt])`，服务端只协商 `bearer` 子协议。握手和每次推送前复核版本、状态、角色及到期时间；详见 [动态撤权说明](jwt-revocation.md)。应用日志不会输出完整 JWT 或消息正文。
 
 ## 验证与监控
 

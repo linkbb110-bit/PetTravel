@@ -13,6 +13,8 @@ import org.apache.ibatis.annotations.Param;
 public interface PetInfoMapper extends BaseMapper<PetInfo> {
     int updateOwned(@Param("pet") PetInfo pet, @Param("userId") Long userId);
 
+    int invalidateQualification(@Param("petId") long petId);
+
     int logicalDeleteOwned(@Param("petId") long petId, @Param("userId") long userId);
 
 }

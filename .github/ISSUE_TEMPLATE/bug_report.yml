@@ -1,0 +1,21 @@
+name: 缺陷报告
+description: 记录可复现的问题和影响
+title: "[Bug] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 分支、提交和环境
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 写明接口或命令、预期结果与实际结果。仅提供脱敏数据。
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 影响和验证证据

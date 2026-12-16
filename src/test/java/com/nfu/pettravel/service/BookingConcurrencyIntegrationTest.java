@@ -3,6 +3,7 @@ package com.nfu.pettravel.service;
 import com.nfu.pettravel.PetTravelApplication;
 import com.nfu.pettravel.cache.RouteCacheService;
 import com.nfu.pettravel.common.ErrorCode;
+import com.nfu.pettravel.entity.AppointmentOrder;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.inventory.InventoryGateway;
 import com.nfu.pettravel.inventory.InventoryReservationResult;
@@ -28,6 +29,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -43,6 +45,8 @@ class BookingConcurrencyIntegrationTest {
     private BookingOrchestrator bookingOrchestrator;
     @Autowired
     private OrderCancellationService cancellationService;
+    @Autowired
+    private AppointmentOrderService orderService;
     @Autowired
     private JdbcTemplate jdbcTemplate;
     @Autowired
@@ -75,6 +79,25 @@ class BookingConcurrencyIntegrationTest {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
                 """, pets);
         inventoryGateway.reset(INITIAL_STOCK);
+    }
+
+    @Test
+    void shouldPageOnlyOrdersOwnedByTheCurrentUser() {
+        for (long id = 1; id <= 24; id++) {
+            jdbcTemplate.update("""
+                    INSERT INTO appointment_order
+                        (id, user_id, pet_id, route_id, order_status, create_time, update_time, is_deleted)
+                    VALUES (?, ?, ?, ?, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
+                    """, id, id == 23 ? 10_001L : 10_000L, 20_000L, ROUTE_ID, id == 24 ? 1 : 0);
+        }
+
+        assertThat(orderService.listOwnedOrders(10_000L, null))
+                .extracting(AppointmentOrder::getId)
+                .containsExactlyElementsOf(LongStream.iterate(22, id -> id - 1)
+                        .limit(21).boxed().toList());
+        assertThat(orderService.listOwnedOrders(10_000L, 3L))
+                .extracting(AppointmentOrder::getId)
+                .containsExactly(2L, 1L);
     }
 
     @Test

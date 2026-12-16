@@ -7,6 +7,7 @@
         <id property="id" column="id" />
         <result property="orderId" column="order_id" />
         <result property="routeId" column="route_id" />
+        <result property="sessionId" column="session_id" />
         <result property="taskType" column="task_type"
                 typeHandler="com.baomidou.mybatisplus.core.handlers.MybatisEnumTypeHandler" />
         <result property="taskStatus" column="task_status"
@@ -24,12 +25,13 @@
             update_time = CURRENT_TIMESTAMP,
             last_error = NULL
         WHERE order_id = #{orderId}
+          AND session_id IS NULL
           AND task_type = #{taskType}
           AND task_status != 'SUCCEEDED'
     </update>
 
     <select id="findDueTasks" resultMap="TaskResultMap">
-        SELECT id, order_id, route_id, task_type, task_status, retry_count,
+        SELECT id, order_id, route_id, session_id, task_type, task_status, retry_count,
                next_retry_time, last_error, create_time, update_time
         FROM inventory_compensation_task
         WHERE task_status = 'PENDING'
@@ -81,6 +83,7 @@
         SELECT COUNT(*)
         FROM inventory_compensation_task
         WHERE route_id = #{routeId}
+          AND session_id IS NULL
           AND task_status IN ('PENDING', 'PROCESSING')
           AND task_type != 'ROUTE_RECONCILE'
     </select>
@@ -93,6 +96,7 @@
             last_error = NULL,
             update_time = CURRENT_TIMESTAMP
         WHERE order_id = #{routeId}
+          AND session_id IS NULL
           AND task_type = 'ROUTE_RECONCILE'
     </update>
 
@@ -100,6 +104,7 @@
         SELECT DISTINCT route_id
         FROM inventory_compensation_task
         WHERE task_status = 'NEEDS_RECONCILE'
+          AND session_id IS NULL
         ORDER BY route_id
         LIMIT #{limit}
     </select>
@@ -110,6 +115,55 @@
             update_time = CURRENT_TIMESTAMP,
             last_error = NULL
         WHERE route_id = #{routeId}
+          AND session_id IS NULL
+          AND task_status = 'NEEDS_RECONCILE'
+    </update>
+    <select id="countUnfinishedLegacyTasks" resultType="long">
+        SELECT COUNT(*)
+        FROM inventory_compensation_task
+        WHERE route_id = #{routeId}
+          AND session_id IS NULL
+          AND task_status != 'SUCCEEDED'
+    </select>
+
+    <update id="markSessionTaskSucceeded">
+        UPDATE inventory_compensation_task
+        SET task_status = 'SUCCEEDED',
+            update_time = CURRENT_TIMESTAMP,
+            last_error = NULL
+        WHERE order_id = #{orderId}
+          AND session_id = #{sessionId}
+          AND task_type = #{taskType}
+          AND task_status != 'SUCCEEDED'
+    </update>
+
+    <update id="resetSessionReconciliation">
+        UPDATE inventory_compensation_task
+        SET task_status = 'PENDING',
+            retry_count = 0,
+            next_retry_time = #{nextRetryTime},
+            last_error = NULL,
+            update_time = CURRENT_TIMESTAMP
+        WHERE order_id = #{sessionId}
+          AND session_id = #{sessionId}
+          AND task_type = 'SESSION_RECONCILE'
+    </update>
+
+    <select id="findNeedsReconcileSessionIds" resultType="long">
+        SELECT DISTINCT session_id
+        FROM inventory_compensation_task
+        WHERE task_status = 'NEEDS_RECONCILE'
+          AND session_id IS NOT NULL
+        ORDER BY session_id
+        LIMIT #{limit}
+    </select>
+
+    <update id="markSessionNeedsReconcileSucceeded">
+        UPDATE inventory_compensation_task
+        SET task_status = 'SUCCEEDED',
+            update_time = CURRENT_TIMESTAMP,
+            last_error = NULL
+        WHERE session_id = #{sessionId}
           AND task_status = 'NEEDS_RECONCILE'
     </update>
 </mapper>

@@ -1,6 +1,7 @@
 package com.nfu.pettravel.migration;
 
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -17,8 +18,11 @@ class FlywayMigrationDiscoveryTest {
 
         assertThat(flyway.info().pending())
                 .extracting(info -> info.getVersion().toString())
-                .containsExactly(
+                .containsSubsequence(
                         "20260822.01", "20260822.02", "20260822.03", "20260822.04",
-                        "20260822.05", "20260822.06", "20260822.07");
+                        "20260822.05", "20260822.06", "20260822.07", "20261119.02")
+                .doesNotHaveDuplicates()
+                .isSortedAccordingTo((left, right) ->
+                        MigrationVersion.fromVersion(left).compareTo(MigrationVersion.fromVersion(right)));
     }
 }

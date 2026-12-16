@@ -8,6 +8,7 @@ import com.nfu.pettravel.enums.OrderStatus;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.mapper.AppointmentOrderMapper;
 import com.nfu.pettravel.service.AppointmentOrderService;
+import com.nfu.pettravel.service.OrderPaymentWindow;
 import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.poi.ss.usermodel.Row;
@@ -15,11 +16,15 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 @Service
@@ -28,17 +33,58 @@ public class AppointmentOrderServiceImpl
         extends ServiceImpl<AppointmentOrderMapper, AppointmentOrder>
         implements AppointmentOrderService {
 
+    private final OrderPaymentWindow paymentWindow;
+
+    public AppointmentOrderServiceImpl(OrderPaymentWindow paymentWindow) {
+        this.paymentWindow = paymentWindow;
+    }
+
     @Override
+    public List<AppointmentOrder> listOwnedOrders(long userId, Long before) {
+        return list(new LambdaQueryWrapper<AppointmentOrder>()
+                .select(AppointmentOrder::getId, AppointmentOrder::getPetId, AppointmentOrder::getRouteId,
+                        AppointmentOrder::getOrderStatus, AppointmentOrder::getCreateTime, AppointmentOrder::getSessionId,
+                        AppointmentOrder::getSessionStartsAt, AppointmentOrder::getSessionEndsAt,
+                        AppointmentOrder::getOrderAmount, AppointmentOrder::getCurrency,
+                        AppointmentOrder::getRouteTitleSnapshot, AppointmentOrder::getPaymentDeadlineAtUtc,
+                        AppointmentOrder::getPaymentPolicy)
+                .eq(AppointmentOrder::getUserId, userId)
+                .eq(AppointmentOrder::getIsDeleted, 0)
+                .lt(before != null, AppointmentOrder::getId, before)
+                .orderByDesc(AppointmentOrder::getId)
+                .last("LIMIT " + (OWNED_ORDERS_PAGE_SIZE + 1)));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public boolean pay(long orderId, long userId) {
-        if (getBaseMapper().markPaid(orderId, userId) != 1) {
+        AppointmentOrderMapper mapper = getBaseMapper();
+        AppointmentOrder order = mapper.lockOwnedOrder(orderId, userId);
+        if (order == null) {
+            throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
+        }
+        if (!paymentWindow.permitsDemoPayment(order.getPaymentPolicy())) {
+            throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID, "该订单不支持演示支付");
+        }
+        if (order.getOrderStatus() == OrderStatus.PAID || order.getOrderStatus() == OrderStatus.COMPLETED) {
+            return true;
+        }
+
+        // 锁等待可能跨过支付截止，取得行锁后才采样时钟。
+        OrderPaymentWindow.PaymentTime decision = paymentWindow.sample();
+        if (mapper.markPaid(orderId, userId, paymentWindow.historicalCutoff(decision),
+                decision.utcSecond(), decision.localTime().truncatedTo(ChronoUnit.SECONDS)) != 1) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
         }
         return true;
     }
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public boolean complete(long orderId) {
-        if (getBaseMapper().markCompleted(orderId) != 1) {
+        AppointmentOrderMapper mapper = getBaseMapper();
+        // 显式取锁后再读取冻结状态。等待锁期间，退款审核可能已经提交。
+        if (mapper.lockForCompletion(orderId) == null || mapper.markCompleted(orderId) != 1) {
             throw new BusinessException(ErrorCode.ORDER_STATUS_INVALID);
         }
         return true;

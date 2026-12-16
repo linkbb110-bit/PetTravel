@@ -1,0 +1,26 @@
+-- Session timestamps store UTC to whole-second precision. The application supplies UTC values.
+CREATE TABLE route_session (
+    id BIGINT NOT NULL,
+    route_id BIGINT NOT NULL,
+    starts_at DATETIME(0) NOT NULL,
+    ends_at DATETIME(0) NOT NULL,
+    booking_deadline_at DATETIME(0) NOT NULL,
+    price DECIMAL(10, 2) NOT NULL,
+    total_stock INT NOT NULL,
+    available_stock INT NOT NULL,
+    status TINYINT NOT NULL DEFAULT 0,
+    inventory_ready TINYINT NOT NULL DEFAULT 0,
+    version BIGINT NOT NULL DEFAULT 0,
+    create_time DATETIME(0) NOT NULL,
+    update_time DATETIME(0) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_session_id_route (id, route_id),
+    KEY idx_session_route_status_start (route_id, status, starts_at, id),
+    KEY idx_session_status_end (status, ends_at, id),
+    CONSTRAINT fk_session_route FOREIGN KEY (route_id) REFERENCES camp_route (id),
+    CONSTRAINT chk_session_schedule CHECK (booking_deadline_at <= starts_at AND starts_at < ends_at),
+    CONSTRAINT chk_session_price CHECK (price >= 0),
+    CONSTRAINT chk_session_stock CHECK (available_stock >= 0 AND available_stock <= total_stock),
+    CONSTRAINT chk_session_status CHECK (status IN (0, 1, 2, 3, 4)),
+    CONSTRAINT chk_session_inventory_ready CHECK (inventory_ready IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

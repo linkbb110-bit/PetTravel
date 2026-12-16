@@ -1,6 +1,8 @@
 package com.nfu.pettravel.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.nfu.pettravel.enums.UserRole;
@@ -44,6 +46,10 @@ public class SysUser {
      * 状态: 0-禁用, 1-正常
      */
     private Integer status;
+
+    /** Monotonic token revocation version; existing users start at zero. */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Long authVersion = 0L;
 
     /**
      * 创建时间

@@ -1,15 +1,24 @@
 package com.nfu.pettravel.task;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.nfu.pettravel.entity.AppointmentOrder;
 import com.nfu.pettravel.entity.CampRoute;
 import com.nfu.pettravel.entity.InventoryCompensationTask;
+import com.nfu.pettravel.entity.RouteSession;
 import com.nfu.pettravel.enums.InventoryTaskStatus;
 import com.nfu.pettravel.enums.InventoryTaskType;
 import com.nfu.pettravel.inventory.InventoryGateway;
+import com.nfu.pettravel.inventory.SessionInventoryGateway;
 import com.nfu.pettravel.mapper.AppointmentOrderMapper;
 import com.nfu.pettravel.mapper.CampRouteMapper;
 import com.nfu.pettravel.mapper.InventoryCompensationTaskMapper;
+import com.nfu.pettravel.mapper.RouteSessionMapper;
 import com.nfu.pettravel.service.InventoryReconciliationService;
+import com.nfu.pettravel.service.SessionBookingMode;
+import com.nfu.pettravel.service.SessionInventoryReconciliationService;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -31,7 +40,16 @@ class InventoryRecoveryTaskTest {
     private CampRouteMapper routeMapper;
     private InventoryGateway inventoryGateway;
     private InventoryReconciliationService reconciliationService;
+    private RouteSessionMapper sessionMapper;
+    private InventoryGateway sessionInventory;
+    private SessionInventoryReconciliationService sessionReconciliation;
     private InventoryRecoveryTask recoveryTask;
+
+    @BeforeAll
+    static void initializeMapperMetadata() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "unit-test");
+        TableInfoHelper.initTableInfo(assistant, RouteSession.class);
+    }
 
     @BeforeEach
     void setUp() {
@@ -40,8 +58,16 @@ class InventoryRecoveryTaskTest {
         routeMapper = mock(CampRouteMapper.class);
         inventoryGateway = mock(InventoryGateway.class);
         reconciliationService = mock(InventoryReconciliationService.class);
+        sessionMapper = mock(RouteSessionMapper.class);
+        sessionInventory = mock(InventoryGateway.class);
+        sessionReconciliation = mock(SessionInventoryReconciliationService.class);
+        SessionInventoryGateway scopedGateway = mock(SessionInventoryGateway.class);
+        when(scopedGateway.gateway()).thenReturn(sessionInventory);
+        SessionBookingMode bookingMode = mock(SessionBookingMode.class);
+        when(bookingMode.allowsLegacyBooking()).thenReturn(true);
         recoveryTask = new InventoryRecoveryTask(
                 taskMapper, orderMapper, routeMapper, inventoryGateway, reconciliationService,
+                sessionMapper, scopedGateway, sessionReconciliation, bookingMode,
                 100, 10, Duration.ofSeconds(30));
     }
 
@@ -77,12 +103,49 @@ class InventoryRecoveryTaskTest {
                 .thenReturn(Set.of(11L, 12L));
         AppointmentOrder committed = new AppointmentOrder();
         committed.setId(12L);
+        committed.setRouteId(8L);
         when(orderMapper.selectById(12L)).thenReturn(committed);
 
         recoveryTask.recoverExpiredReservations();
 
         verify(inventoryGateway).compensateReservation(8L, 11L);
         verify(inventoryGateway).confirm(8L, 12L);
+    }
+
+    @Test
+    void shouldLeaveLegacyRedisUntouchedWhenTheOrderBelongsToASession() {
+        CampRoute route = new CampRoute();
+        route.setId(8L);
+        when(routeMapper.selectList(any())).thenReturn(List.of(route));
+        when(inventoryGateway.findExpiredReservations(eq(8L), any(Long.class), eq(100)))
+                .thenReturn(Set.of(12L));
+        AppointmentOrder committed = new AppointmentOrder();
+        committed.setRouteId(8L);
+        committed.setSessionId(8L);
+        when(orderMapper.selectById(12L)).thenReturn(committed);
+
+        recoveryTask.recoverExpiredReservations();
+
+        verify(inventoryGateway, never()).compensateReservation(8L, 12L);
+        verify(inventoryGateway, never()).confirm(8L, 12L);
+    }
+
+    @Test
+    void shouldScanSessionsWhenALegacyRouteScanFails() {
+        CampRoute route = new CampRoute();
+        route.setId(8L);
+        when(routeMapper.selectList(any())).thenReturn(List.of(route));
+        when(inventoryGateway.findExpiredReservations(eq(8L), any(Long.class), eq(100)))
+                .thenThrow(new IllegalStateException("Invalid legacy reservation key"));
+        RouteSession session = new RouteSession();
+        session.setId(8L);
+        when(sessionMapper.selectList(any())).thenReturn(List.of(session));
+        when(sessionInventory.findExpiredReservations(eq(8L), any(Long.class), eq(100)))
+                .thenReturn(Set.of(12L));
+
+        recoveryTask.recoverExpiredReservations();
+
+        verify(sessionReconciliation).resolveReservation(8L, 12L);
     }
 
     @Test

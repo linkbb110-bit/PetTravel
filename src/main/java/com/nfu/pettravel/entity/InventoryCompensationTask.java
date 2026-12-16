@@ -16,6 +16,8 @@ public class InventoryCompensationTask {
     private Long id;
     private Long orderId;
     private Long routeId;
+    /** 场次库存归属；历史任务为空，回放时只走路线库存。 */
+    private Long sessionId;
     private InventoryTaskType taskType;
     private InventoryTaskStatus taskStatus;
     private Integer retryCount;

@@ -2,6 +2,7 @@ package com.nfu.pettravel.inventory;
 
 import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -21,6 +22,8 @@ public class RedisInventoryGateway implements InventoryGateway {
     private static final int DEFAULT_BATCH_SIZE = 200;
 
     private final StringRedisTemplate redisTemplate;
+    private final String namespace;
+    private final boolean sessionScoped;
     private final DefaultRedisScript<Long> reserveScript = script("lua/inventory_reserve.lua");
     private final DefaultRedisScript<Long> confirmScript = script("lua/inventory_confirm.lua");
     private final DefaultRedisScript<Long> compensateScript = script("lua/inventory_compensate.lua");
@@ -30,11 +33,19 @@ public class RedisInventoryGateway implements InventoryGateway {
     private final long reservationRetentionSeconds;
     private final long reservationTimeoutMillis;
 
+    @Autowired
     public RedisInventoryGateway(
             StringRedisTemplate redisTemplate,
             @Value("${pettravel.inventory.reservation-retention:7d}") Duration reservationRetention,
             @Value("${pettravel.inventory.reservation-timeout:2m}") Duration reservationTimeout) {
+        this(redisTemplate, reservationRetention, reservationTimeout, "pettravel:inventory", false);
+    }
+
+    RedisInventoryGateway(StringRedisTemplate redisTemplate, Duration reservationRetention,
+                          Duration reservationTimeout, String namespace, boolean sessionScoped) {
         this.redisTemplate = redisTemplate;
+        this.namespace = namespace;
+        this.sessionScoped = sessionScoped;
         this.reservationRetentionSeconds = reservationRetention.toSeconds();
         this.reservationTimeoutMillis = reservationTimeout.toMillis();
     }
@@ -104,9 +115,11 @@ public class RedisInventoryGateway implements InventoryGateway {
 
     @Override
     public boolean synchronizeStockUnderLock(long routeId, String lockToken, int databaseStock) {
-        Long result = redisTemplate.execute(reconcileScript,
-                List.of(stockKey(routeId), pendingCountKey(routeId), reconcileLockKey(routeId)),
-                lockToken, Integer.toString(databaseStock));
+        List<String> keys = sessionScoped
+                ? List.of(stockKey(routeId), pendingCountKey(routeId), reconcileLockKey(routeId),
+                          pendingSetKey(routeId))
+                : List.of(stockKey(routeId), pendingCountKey(routeId), reconcileLockKey(routeId));
+        Long result = redisTemplate.execute(reconcileScript, keys, lockToken, Integer.toString(databaseStock));
         return requireLuaResult(result) >= 0;
     }
 
@@ -139,26 +152,26 @@ public class RedisInventoryGateway implements InventoryGateway {
         return result;
     }
 
-    private static DefaultRedisScript<Long> script(String path) {
+    static DefaultRedisScript<Long> script(String path) {
         DefaultRedisScript<Long> script = new DefaultRedisScript<>();
         script.setScriptSource(new ResourceScriptSource(new ClassPathResource(path)));
         script.setResultType(Long.class);
         return script;
     }
 
-    private String stockKey(long routeId) {
+    String stockKey(long routeId) {
         return prefix(routeId) + "stock";
     }
 
-    private String pendingCountKey(long routeId) {
+    String pendingCountKey(long routeId) {
         return prefix(routeId) + "pending-count";
     }
 
-    private String pendingSetKey(long routeId) {
+    String pendingSetKey(long routeId) {
         return prefix(routeId) + "pending-reservations";
     }
 
-    private String reservationKey(long routeId, long orderId) {
+    String reservationKey(long routeId, long orderId) {
         return prefix(routeId) + "reservation:" + orderId;
     }
 
@@ -171,6 +184,6 @@ public class RedisInventoryGateway implements InventoryGateway {
     }
 
     private String prefix(long routeId) {
-        return "pettravel:inventory:{" + routeId + "}:";
+        return namespace + ":{" + routeId + "}:";
     }
 }

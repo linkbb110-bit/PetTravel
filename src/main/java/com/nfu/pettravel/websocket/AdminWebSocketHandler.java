@@ -1,5 +1,10 @@
 package com.nfu.pettravel.websocket;
 
+import com.nfu.pettravel.common.ErrorCode;
+import com.nfu.pettravel.enums.UserRole;
+import com.nfu.pettravel.exception.BusinessException;
+import com.nfu.pettravel.service.TokenAuthenticationService;
+import com.nfu.pettravel.service.TokenAuthenticationService.AuthenticatedUser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -17,6 +22,11 @@ import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 public class AdminWebSocketHandler extends TextWebSocketHandler implements SubProtocolCapable {
     private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
+    private final TokenAuthenticationService authenticationService;
+
+    public AdminWebSocketHandler(TokenAuthenticationService authenticationService) {
+        this.authenticationService = authenticationService;
+    }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
@@ -39,7 +49,25 @@ public class AdminWebSocketHandler extends TextWebSocketHandler implements SubPr
             }
             try {
                 synchronized (session) {
+                    Object attribute = session.getAttributes()
+                            .get(AdminWebSocketHandshakeInterceptor.IDENTITY_ATTRIBUTE);
+                    if (!(attribute instanceof AuthenticatedUser identity)) {
+                        throw new BusinessException(ErrorCode.UNAUTHORIZED);
+                    }
+                    var current = authenticationService.validateCurrentUser(
+                            identity.userId(), identity.authVersion(), identity.expiresAt());
+                    if (current.role() != UserRole.ADMIN) {
+                        throw new BusinessException(ErrorCode.FORBIDDEN);
+                    }
                     session.sendMessage(textMessage);
+                }
+            } catch (BusinessException rejected) {
+                sessions.remove(session.getId(), session);
+                try {
+                    session.close(rejected.getErrorCode() == ErrorCode.AUTHENTICATION_UNAVAILABLE
+                            ? CloseStatus.SERVER_ERROR : CloseStatus.POLICY_VIOLATION);
+                } catch (IOException closeFailure) {
+                    log.warn("Admin WebSocket close failed: sessionId={}", session.getId());
                 }
             } catch (IOException failure) {
                 sessions.remove(session.getId(), session);

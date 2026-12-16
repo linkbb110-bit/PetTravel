@@ -1,0 +1,29 @@
+.kb-page { max-width: 1190px; margin-inline: auto; }
+.kb-layout { display: grid; grid-template-columns: minmax(165px, 225px) minmax(0, 1fr); gap: 18px; }
+.kb-books, .kb-documents, .kb-debug { border: 1px solid var(--line); border-radius: 18px; background: #fff; padding: 18px; }
+.kb-books { background: var(--pale); }
+.kb-books h2 { font-size: 1rem; margin: 4px 0 14px; }
+.kb-book { display: grid; text-align: left; width: 100%; padding: 11px; margin-top: 5px; gap: 3px; border: 0; border-radius: 10px; background: #fff; color: var(--text); overflow-wrap: anywhere; }
+.kb-book[aria-current], .kb-book:hover { background: var(--mint); color: var(--accent-dark); }
+.kb-book small, .kb-meta { color: var(--muted); }
+.kb-panel-heading { display: flex; gap: 10px; justify-content: space-between; flex-wrap: wrap; align-items: center; }
+.kb-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 15px 0; }
+.kb-stats > div { padding: 12px; background: var(--pale); border-radius: 11px; min-width: 0; }
+.kb-stats dt { color: var(--muted); font-size: .85rem; }
+.kb-stats dd { margin: 3px 0 0; color: var(--ink); font-size: 1.3rem; font-weight: 700; }
+.kb-document, .kb-version, .kb-evidence { border-top: 1px solid var(--line); padding: 13px 0; min-width: 0; }
+.kb-document h3, .kb-evidence h3, .kb-version h3 { font-size: 1rem; }
+.kb-progress { color: var(--accent-dark); }
+.kb-actions { gap: 5px; margin-top: 6px; }
+.kb-actions .button { padding: 6px 9px; min-height: 35px; }
+.kb-debug { margin-top: 18px; }
+.kb-debug form { margin: 12px 0; }
+.kb-status:empty { display: none; }
+.kb-status { color: var(--muted); margin: 4px 0 9px; }
+.kb-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 230px; overflow: auto; padding: 11px; border-radius: 8px; background: var(--pale); font: inherit; }
+.kb-chunk { margin: 8px 0; }
+@media (max-width: 760px) {
+    .kb-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .kb-books, .kb-documents, .kb-debug { padding: 12px; }
+    .kb-books { max-height: 180px; overflow: auto; }
+}

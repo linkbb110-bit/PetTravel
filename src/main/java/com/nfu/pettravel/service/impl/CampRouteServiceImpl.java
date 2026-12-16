@@ -8,11 +8,13 @@ import com.nfu.pettravel.dto.BookRouteResponse;
 import com.nfu.pettravel.dto.RouteUpsertRequest;
 import com.nfu.pettravel.entity.CampRoute;
 import com.nfu.pettravel.exception.BusinessException;
+import com.nfu.pettravel.mapper.AppointmentOrderMapper;
 import com.nfu.pettravel.mapper.CampRouteMapper;
 import com.nfu.pettravel.service.BookingOrchestrator;
 import com.nfu.pettravel.service.CampRouteService;
 import com.nfu.pettravel.service.InventoryReconciliationService;
 import com.nfu.pettravel.service.InventoryTaskService;
+import com.nfu.pettravel.service.SessionBookingMode;
 import com.nfu.pettravel.utils.UserContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -32,18 +34,24 @@ public class CampRouteServiceImpl extends ServiceImpl<CampRouteMapper, CampRoute
     private final BookingOrchestrator bookingOrchestrator;
     private final InventoryReconciliationService reconciliationService;
     private final InventoryTaskService inventoryTaskService;
+    private final SessionBookingMode bookingMode;
+    private final AppointmentOrderMapper orderMapper;
 
     public CampRouteServiceImpl(
             CampRouteMapper routeMapper,
             RouteCacheService routeCacheService,
             BookingOrchestrator bookingOrchestrator,
             InventoryReconciliationService reconciliationService,
-            InventoryTaskService inventoryTaskService) {
+            InventoryTaskService inventoryTaskService,
+            SessionBookingMode bookingMode,
+            AppointmentOrderMapper orderMapper) {
         this.routeMapper = routeMapper;
         this.routeCacheService = routeCacheService;
         this.bookingOrchestrator = bookingOrchestrator;
         this.reconciliationService = reconciliationService;
         this.inventoryTaskService = inventoryTaskService;
+        this.bookingMode = bookingMode;
+        this.orderMapper = orderMapper;
     }
 
     @Override
@@ -61,8 +69,10 @@ public class CampRouteServiceImpl extends ServiceImpl<CampRouteMapper, CampRoute
                 .eq(CampRoute::getStatus, 1)
                 .eq(CampRoute::getIsDeleted, 0));
         for (CampRoute route : routes) {
-            inventoryTaskService.requestRouteReconciliation(route.getId());
-            tryReconcileRoute(route.getId());
+            if (usesLegacyInventory(route.getId())) {
+                inventoryTaskService.requestRouteReconciliation(route.getId());
+                tryReconcileRoute(route.getId());
+            }
         }
     }
 
@@ -71,6 +81,10 @@ public class CampRouteServiceImpl extends ServiceImpl<CampRouteMapper, CampRoute
         Long userId = UserContext.getUserId();
         if (userId == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (!bookingMode.allowsLegacyBooking()) {
+            throw new BusinessException(bookingMode.allowsSessionBooking()
+                    ? ErrorCode.SESSION_REQUIRED : ErrorCode.ROUTE_UNAVAILABLE);
         }
         return bookingOrchestrator.book(userId, routeId, petId);
     }
@@ -92,9 +106,11 @@ public class CampRouteServiceImpl extends ServiceImpl<CampRouteMapper, CampRoute
         if (routeMapper.insert(route) != 1 || route.getId() == null) {
             throw new BusinessException(ErrorCode.INTERNAL_ERROR);
         }
-        inventoryTaskService.requestRouteReconciliation(route.getId());
         routeCacheService.evictAfterCommit();
-        reconcileAfterCommit(route.getId());
+        if (bookingMode.allowsLegacyBooking()) {
+            inventoryTaskService.requestRouteReconciliation(route.getId());
+            reconcileAfterCommit(route.getId());
+        }
         return route.getId();
     }
 
@@ -107,9 +123,15 @@ public class CampRouteServiceImpl extends ServiceImpl<CampRouteMapper, CampRoute
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT,
                     "路线不存在，或总库存小于已预约数量");
         }
-        inventoryTaskService.requestRouteReconciliation(routeId);
         routeCacheService.evictAfterCommit();
-        reconcileAfterCommit(routeId);
+        if (usesLegacyInventory(routeId)) {
+            inventoryTaskService.requestRouteReconciliation(routeId);
+            reconcileAfterCommit(routeId);
+        }
+    }
+
+    private boolean usesLegacyInventory(long routeId) {
+        return bookingMode.allowsLegacyBooking() || orderMapper.countLegacyOpenOrders(routeId) > 0;
     }
 
     private void reconcileAfterCommit(long routeId) {

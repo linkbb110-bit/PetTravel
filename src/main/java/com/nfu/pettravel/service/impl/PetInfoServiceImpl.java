@@ -6,6 +6,9 @@ import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.dto.PetInfoRequest;
 import com.nfu.pettravel.entity.PetInfo;
 import com.nfu.pettravel.exception.BusinessException;
+import com.nfu.pettravel.enums.VaccineStatus;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Transactional;
 import com.nfu.pettravel.mapper.PetInfoMapper;
 import com.nfu.pettravel.service.PetInfoService;
 import org.springframework.stereotype.Service;
@@ -17,6 +20,8 @@ import java.util.List;
 public class PetInfoServiceImpl extends ServiceImpl<PetInfoMapper, PetInfo>
         implements PetInfoService {
     private final PetInfoMapper petMapper;
+    @Value("${pettravel.members.review-required:false}")
+    private boolean reviewRequired;
 
     public PetInfoServiceImpl(PetInfoMapper petMapper) {
         this.petMapper = petMapper;
@@ -44,11 +49,16 @@ public class PetInfoServiceImpl extends ServiceImpl<PetInfoMapper, PetInfo>
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void updateForUser(long userId, long petId, PetInfoRequest request) {
         PetInfo pet = toEntity(request);
         pet.setId(petId);
         if (petMapper.updateOwned(pet, userId) != 1) {
             throw new BusinessException(ErrorCode.PET_NOT_FOUND);
+        }
+        if (reviewRequired) {
+            // 资料变更先锁宠物，再作废当时的审核版本。
+            petMapper.invalidateQualification(petId);
         }
     }
 
@@ -65,7 +75,7 @@ public class PetInfoServiceImpl extends ServiceImpl<PetInfoMapper, PetInfo>
         pet.setBreed(request.breed());
         pet.setAge(request.age());
         pet.setAvatarUrl(request.avatarUrl());
-        pet.setVaccineStatus(request.vaccineStatus());
+        pet.setVaccineStatus(reviewRequired ? VaccineStatus.INCOMPLETE : request.vaccineStatus());
         pet.setCharacterTags(request.characterTags());
         return pet;
     }
