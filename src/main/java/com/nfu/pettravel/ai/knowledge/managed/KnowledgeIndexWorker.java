@@ -3,30 +3,39 @@ package com.nfu.pettravel.ai.knowledge.managed;
 import com.nfu.pettravel.exception.BusinessException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.HashSet;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 final class KnowledgeIndexWorker {
     private static final Logger LOG = LoggerFactory.getLogger(KnowledgeIndexWorker.class);
     private static final int MAX_ATTEMPTS = 4;
+    private static final int MYSQL_DEADLOCK = 1213;
+    private static final int CLAIM_RETRIES = 2;
+    private static final int CLAIM_WINDOW = 32;
+    private static final int MAINTENANCE_BATCH = 16;
     private static final int MAX_CHUNKS = 240;
     private static final int BATCH = 10;
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final TransactionTemplate shortTx;
     private final KnowledgeCatalog catalog;
     private final LocalKnowledgeFiles files;
     private final KnowledgeFileParser parser;
@@ -40,6 +49,9 @@ final class KnowledgeIndexWorker {
                          ManagedEmbedding embedding, QdrantKnowledgeStore vectors) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
+        this.shortTx = new TransactionTemplate(manager);
+        this.shortTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.shortTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.catalog = catalog;
         this.files = files;
         this.parser = parser;
@@ -112,46 +124,74 @@ final class KnowledgeIndexWorker {
     }
 
     private Job claim() {
-        return tx.execute(status -> {
-            // 只在短事务中认领。远程向量操作与模型调用均在事务外执行。
-            jdbc.update("""
-                    UPDATE kb_job SET state='FAILED',lease_until=NULL,error_code='LEASE_EXPIRED',updated_at=UTC_TIMESTAMP(6)
-                    WHERE state='RUNNING' AND lease_until<=UTC_TIMESTAMP(6) AND attempts>=?
-                    """, MAX_ATTEMPTS);
-            var rows = jdbc.queryForList("""
-                    SELECT version_id,generation,attempts FROM kb_job
-                    WHERE attempts<? AND ((state='PENDING' AND available_at<=UTC_TIMESTAMP(6))
-                      OR (state='RUNNING' AND lease_until<=UTC_TIMESTAMP(6)))
-                    ORDER BY available_at,version_id LIMIT 1 FOR UPDATE SKIP LOCKED
-                    """, MAX_ATTEMPTS);
-            if (rows.isEmpty()) return null;
-            Map<String, Object> row = rows.get(0);
-            UUID version = uuid(row.get("version_id"));
-            var identity = KnowledgeCatalog.one(jdbc.queryForList("""
-                    SELECT v.document_id,v.format,v.content_hash,d.book_id,d.state FROM kb_version v
-                    JOIN kb_document d ON d.id=v.document_id WHERE v.id=?
-                    """, version.toString()));
-            if ("DELETED".equals(identity.get("state"))) {
-                jdbc.update("UPDATE kb_job SET state='CANCELLED',lease_until=NULL WHERE version_id=?", version.toString());
-                return null;
+        // 队列筛选不加锁。合并条件和排序可能扫描多条索引记录，只在认领候选时锁主键。
+        var candidates = jdbc.queryForList("""
+                SELECT j.version_id,v.document_id FROM kb_job j JOIN kb_version v ON v.id=j.version_id
+                WHERE j.attempts<? AND ((j.state='PENDING' AND j.available_at<=UTC_TIMESTAMP(6))
+                   OR (j.state='RUNNING' AND j.lease_until<=UTC_TIMESTAMP(6)))
+                ORDER BY j.available_at,j.version_id LIMIT ?
+                """, MAX_ATTEMPTS, CLAIM_WINDOW);
+        for (var candidate : candidates) {
+            String version = (String) candidate.get("version_id");
+            String document = (String) candidate.get("document_id");
+            Job claimed = claimWithRetry(version, document);
+            if (claimed != null) return claimed;
+        }
+        return null;
+    }
+
+    private Job claimWithRetry(String version, String document) {
+        for (int retry = 0; ; retry++) {
+            try {
+                return shortTx.execute(status -> claimCandidate(version, document));
+            } catch (DataAccessException failure) {
+                // execute 已完成数据库回滚。只重试 MySQL 明确回滚的死锁，模型和向量操作在认领提交之后。
+                if (retry >= CLAIM_RETRIES || !(failure.getMostSpecificCause() instanceof SQLException cause)
+                        || cause.getErrorCode() != MYSQL_DEADLOCK || !"40001".equals(cause.getSQLState())) {
+                    throw failure;
+                }
+                try {
+                    Thread.sleep(ThreadLocalRandom.current().nextLong(10, 21) * (1L << retry));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
             }
-            if (row.get("generation") != null) retire(row.get("generation").toString());
-            UUID generation = UUID.randomUUID();
-            var profile = embedding.profile();
-            jdbc.update("""
-                    INSERT INTO kb_generation(id,version_id,embedding_identity,dimensions,chunk_version,state,updated_at)
-                    VALUES (?,?,?,?,?,'BUILDING',UTC_TIMESTAMP(6))
-                    """, generation.toString(), version.toString(), profile.embeddingIdentity(), profile.dimensions(),
-                    profile.chunkVersion());
-            jdbc.update("""
-                    UPDATE kb_job SET state='RUNNING',generation=?,attempts=attempts+1,processed=0,total=0,
-                    lease_until=UTC_TIMESTAMP(6)+INTERVAL 75 SECOND,error_code=NULL,updated_at=UTC_TIMESTAMP(6)
-                    WHERE version_id=?
-                    """, generation.toString(), version.toString());
-            return new Job(version, generation, uuid(identity.get("document_id")), uuid(identity.get("book_id")),
-                    KnowledgeFileParser.Format.valueOf((String) identity.get("format")),
-                    (String) identity.get("content_hash"), ((Number) row.get("attempts")).intValue() + 1);
-        });
+        }
+    }
+
+    private Job claimCandidate(String version, String document) {
+        // 与完成、删除、重建保持文档在任务之前。跳过被占用的主键，避免让其他文档排队。
+        var owner = jdbc.queryForList("""
+                SELECT book_id,state FROM kb_document WHERE id=? FOR UPDATE SKIP LOCKED
+                """, document);
+        if (owner.isEmpty() || "DELETED".equals(owner.get(0).get("state"))) return null;
+        var rows = jdbc.queryForList("""
+                SELECT generation,attempts FROM kb_job WHERE version_id=? AND attempts<?
+                  AND ((state='PENDING' AND available_at<=UTC_TIMESTAMP(6))
+                    OR (state='RUNNING' AND lease_until<=UTC_TIMESTAMP(6)))
+                FOR UPDATE SKIP LOCKED
+                """, version, MAX_ATTEMPTS);
+        if (rows.isEmpty()) return null;
+        var row = rows.get(0);
+        var identity = KnowledgeCatalog.one(jdbc.queryForList("SELECT format,content_hash FROM kb_version WHERE id=?",
+                version));
+        if (row.get("generation") != null) retire(row.get("generation").toString());
+        UUID generation = UUID.randomUUID();
+        var profile = embedding.profile();
+        jdbc.update("""
+                INSERT INTO kb_generation(id,version_id,embedding_identity,dimensions,chunk_version,state,updated_at)
+                VALUES (?,?,?,?,?,'BUILDING',UTC_TIMESTAMP(6))
+                """, generation.toString(), version, profile.embeddingIdentity(), profile.dimensions(),
+                profile.chunkVersion());
+        jdbc.update("""
+                UPDATE kb_job SET state='RUNNING',generation=?,attempts=attempts+1,processed=0,total=0,
+                lease_until=UTC_TIMESTAMP(6)+INTERVAL 75 SECOND,error_code=NULL,updated_at=UTC_TIMESTAMP(6)
+                WHERE version_id=?
+                """, generation.toString(), version);
+        return new Job(UUID.fromString(version), generation, UUID.fromString(document), uuid(owner.get(0).get("book_id")),
+                KnowledgeFileParser.Format.valueOf((String) identity.get("format")),
+                (String) identity.get("content_hash"), ((Number) row.get("attempts")).intValue() + 1);
     }
 
     private boolean checkpoint(Job job, int processed, int total) {
@@ -203,6 +243,7 @@ final class KnowledgeIndexWorker {
             int changed = jdbc.update("""
                     UPDATE kb_job SET state=?,error_code=?,lease_until=NULL,available_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),
                        updated_at=UTC_TIMESTAMP(6) WHERE version_id=? AND generation=? AND state='RUNNING'
+                        AND lease_until>UTC_TIMESTAMP(6)
                     """, finalFailure ? "FAILED" : "PENDING", error, 5 * (1 << job.attempt()),
                     job.version().toString(), job.generation().toString());
             if (changed == 1) retire(job.generation().toString());
@@ -211,10 +252,62 @@ final class KnowledgeIndexWorker {
 
     void maintenance() {
         try {
+            expireExhaustedLeases();
             reconcile();
             cleanup();
         } catch (RuntimeException e) {
             LOG.warn("Knowledge index maintenance deferred: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    private void expireExhaustedLeases() {
+        // 维护线程独立处理终态，即使队列没有可认领任务也能回收过期租约。
+        var expired = jdbc.queryForList("""
+                SELECT version_id FROM kb_job WHERE state='RUNNING'
+                  AND lease_until<=UTC_TIMESTAMP(6) AND attempts>=?
+                ORDER BY lease_until,version_id LIMIT ?
+                """, String.class, MAX_ATTEMPTS, MAINTENANCE_BATCH);
+        for (String version : expired) {
+            shortTx.executeWithoutResult(status -> {
+                var eligible = jdbc.queryForList("""
+                        SELECT version_id FROM kb_job WHERE version_id=? AND state='RUNNING'
+                          AND lease_until<=UTC_TIMESTAMP(6) AND attempts>=? FOR UPDATE SKIP LOCKED
+                        """, String.class, version, MAX_ATTEMPTS);
+                if (!eligible.isEmpty()) {
+                    jdbc.update("""
+                            UPDATE kb_job SET state='FAILED',lease_until=NULL,error_code='LEASE_EXPIRED',
+                              updated_at=UTC_TIMESTAMP(6) WHERE version_id=?
+                            """, version);
+                }
+            });
+        }
+    }
+
+    private boolean tryLockJob(String version) {
+        return !jdbc.queryForList("SELECT version_id FROM kb_job WHERE version_id=? FOR UPDATE SKIP LOCKED",
+                String.class, version).isEmpty();
+    }
+
+    private void retireAbandonedGenerations() {
+        var candidates = jdbc.queryForList("""
+                SELECT g.id,g.version_id FROM kb_generation g JOIN kb_job j ON j.version_id=g.version_id
+                WHERE g.state='BUILDING' AND (j.generation IS NULL OR j.generation<>g.id
+                   OR j.state<>'RUNNING' OR j.lease_until<=UTC_TIMESTAMP(6))
+                ORDER BY g.updated_at,g.id LIMIT ?
+                """, MAINTENANCE_BATCH);
+        for (var candidate : candidates) {
+            String version = (String) candidate.get("version_id");
+            String generation = (String) candidate.get("id");
+            shortTx.executeWithoutResult(status -> {
+                // 先锁任务再判断该代租约，避免联表更新先锁向量代，也避免回收已续租的工作器。
+                if (!tryLockJob(version)) return;
+                jdbc.update("""
+                        UPDATE kb_generation SET state='RETIRED',updated_at=UTC_TIMESTAMP(6)
+                        WHERE id=? AND state='BUILDING' AND EXISTS (SELECT 1 FROM kb_job WHERE version_id=?
+                          AND (generation IS NULL OR generation<>? OR state<>'RUNNING'
+                               OR lease_until<=UTC_TIMESTAMP(6)))
+                        """, generation, version, generation);
+            });
         }
     }
 
@@ -240,6 +333,8 @@ final class KnowledgeIndexWorker {
                 } catch (BusinessException removed) {
                     return;
                 }
+                // 和完成路径统一为文档、任务、版本、向量代。
+                if (!tryLockJob(row.get("version_id").toString())) return;
                 int changed = jdbc.update("UPDATE kb_version SET ready_generation=NULL WHERE id=? AND ready_generation=?",
                         row.get("version_id"), generation);
                 if (changed == 0) return;
@@ -255,12 +350,7 @@ final class KnowledgeIndexWorker {
 
     void cleanup() {
         // 只有不参与当前有效索引/任务的代才退役。向量删除即使重试也不会删到候选发布代。
-        jdbc.update("""
-                UPDATE kb_generation g JOIN kb_job j ON j.version_id=g.version_id
-                SET g.state='RETIRED',g.updated_at=UTC_TIMESTAMP(6)
-                WHERE g.state='BUILDING' AND (j.generation IS NULL OR j.generation<>g.id
-                   OR j.state<>'RUNNING' OR j.lease_until<=UTC_TIMESTAMP(6))
-                """);
+        retireAbandonedGenerations();
         jdbc.update("""
                 UPDATE kb_generation g JOIN kb_version v ON v.ready_generation=g.id
                 JOIN kb_document d ON d.id=v.document_id JOIN kb_version live ON live.id=d.active_version
