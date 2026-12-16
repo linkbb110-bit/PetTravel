@@ -16,7 +16,8 @@ const errors = {
     DISCONNECTED: '连接已断开，已生成的部分可以保留。',
     EXPIRED: '生成未完成，可以重新生成。'
 };
-const toolNames = { getMyPetInfo: '读取本人宠物', searchAvailableRoutes: '查询可约场次', knowledgeSearch: '检索出行知识' };
+const toolNames = { getMyPetInfo: '读取本人宠物', searchAvailableRoutes: '查询可约场次', knowledgeSearch: '检索出行知识', ownedOrder: '查询本人订单',
+    paymentStatus: '查询支付状态', refundStatus: '查询退款进度' };
 
 function inline(text) {
     const pieces = [];
@@ -303,7 +304,7 @@ export async function assistantPage(session, signal, { routeCard, showDialog, cl
                 }
                 if (event === 'delta') answer.content += value.text;
                 if (event === 'tool') inform((toolNames[value.name] ?? '读取资料')
-                    + (value.status === 'STARTED' ? '…' : '完成'));
+                    + (value.status === 'STARTED' ? '…' : value.status === 'FAILED' ? '失败' : '完成'));
                 if (event === 'citation') live.citations = value;
                 if (event === 'routes') live.routes = value;
                 if (event === 'error') {

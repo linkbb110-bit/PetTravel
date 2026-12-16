@@ -27,6 +27,8 @@ pettravel:
     connect-timeout: ${PETTRAVEL_AI_CONNECT_TIMEOUT:2s}
     read-timeout: ${PETTRAVEL_AI_READ_TIMEOUT:8s}
     request-timeout: ${PETTRAVEL_AI_REQUEST_TIMEOUT:10s}
+    completion-tokens: ${PETTRAVEL_AI_COMPLETION_TOKENS:256}
+    requests-per-minute: ${PETTRAVEL_AI_REQUESTS_PER_MINUTE:0}
     knowledge:
       enabled: ${PETTRAVEL_AI_KNOWLEDGE_ENABLED:false}
       directory: ${PETTRAVEL_AI_KNOWLEDGE_DIRECTORY:}

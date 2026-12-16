@@ -5,6 +5,7 @@ import { showTradeAdmin } from './trade-admin.js';
 import { assistantPage } from './assistant.js';
 import { knowledgeAdminPage } from './knowledge-admin.js';
 import { citationItem } from './knowledge-view.js';
+import { supportPage, supportAdminPage } from './support.js';
 
 const page = document.querySelector('#page');
 const hero = document.querySelector('#hero');
@@ -15,10 +16,11 @@ const dialogBody = document.querySelector('#dialog-body');
 const notice = document.querySelector('#notice');
 const transactionNav = document.querySelector('[data-screen="transactions"]');
 const knowledgeNav = document.querySelector('[data-screen="knowledge"]');
+const supportAdminNav = document.querySelector('[data-screen="support-admin"]');
 const screens = { routes: showRoutes, pets: showPets, orders: showOrders, assistant: showAssistant,
-    transactions: showTradeAdmin, knowledge: showKnowledgeAdmin };
+    transactions: showTradeAdmin, knowledge: showKnowledgeAdmin, support: showSupport, 'support-admin': showSupportAdmin };
 const titles = { routes: '探索路线', pets: '我的宠物', orders: '我的订单', assistant: 'AI 出行助手',
-    transactions: '交易管理', knowledge: '知识库管理' };
+    transactions: '交易管理', knowledge: '知识库管理', support: '帮助与客服', 'support-admin': '客服工作台' };
 const defaultTradeCapabilities = { demoPaymentsEnabled: false, transactionAdmin: false };
 const orderLabels = ['待支付', '已支付', '已取消', '已完成'];
 const art = ['woods', 'hills', 'lake'];
@@ -122,6 +124,7 @@ async function refresh() {
     if (!session) {
         transactionNav.hidden = true;
         knowledgeNav.hidden = true;
+        supportAdminNav.hidden = true;
     }
     page.setAttribute('aria-busy', 'true');
     page.replaceChildren(node('p', { class: 'loading', role: 'status' }, '正在加载…'));
@@ -132,6 +135,7 @@ async function refresh() {
         if (view.signal.aborted) return;
         transactionNav.hidden = !capabilities.transactionAdmin;
         knowledgeNav.hidden = !capabilities.transactionAdmin;
+        supportAdminNav.hidden = !capabilities.transactionAdmin;
         const content = screen === 'transactions' && !capabilities.transactionAdmin
             ? node('div', { class: 'page-section' }, heading('交易管理'), session
                 ? empty('无法访问交易管理', '请使用具备交易管理权限的账号。')
@@ -421,6 +425,16 @@ async function showOrders(session, signal, capabilities) {
         button('刷新订单', refresh, 'plain')),
         firstPage.orders.length ? list : empty('还没有预约', '找到喜欢的路线后，可以在这里查看预约。', link('探索路线', '#routes', 'primary')),
         message, node('div', { class: 'more' }, loadMore));
+}
+
+async function showSupport(session, signal) {
+    return session ? supportPage(session, signal, showDialog, () => dialog.close())
+        : node('div', { class: 'page-section' }, heading('帮助与客服'), signInPrompt('登录后提交和查看工单。'));
+}
+
+async function showSupportAdmin(session, signal, capabilities) {
+    return session && capabilities.transactionAdmin ? supportAdminPage(session, signal, showDialog, () => dialog.close())
+        : node('div', { class: 'page-section' }, heading('客服工作台'), empty('需要管理员权限', '请使用具备客服权限的账号。'));
 }
 
 async function showAssistant(session, signal) {

@@ -84,7 +84,7 @@ public class AiModelConfiguration {
                 .restClientBuilder(request).build();
         return OpenAiChatModel.builder().openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder().model(properties.model()).temperature(0.0)
-                        .maxTokens(256).internalToolExecutionEnabled(false).build())
+                        .maxTokens(properties.completionTokens()).internalToolExecutionEnabled(false).build())
                 .retryTemplate(RetryTemplate.builder().maxAttempts(1).noBackoff().build()).build();
     }
 

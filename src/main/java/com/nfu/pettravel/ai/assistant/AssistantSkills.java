@@ -9,6 +9,8 @@ import com.nfu.pettravel.common.ErrorCode;
 import com.nfu.pettravel.entity.PetInfo;
 import com.nfu.pettravel.exception.BusinessException;
 import com.nfu.pettravel.service.PetInfoService;
+import com.nfu.pettravel.support.SupportAssistant;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -36,6 +38,12 @@ class AssistantSkills {
     private final AiToolRecommendationService tools;
     private final KnowledgeService knowledge;
     private final PetInfoService pets;
+    private SupportAssistant support;
+
+    @Autowired
+    void configureSupport(SupportAssistant support) {
+        this.support = support;
+    }
 
     AssistantSkills(AiToolRecommendationService tools, KnowledgeService knowledge, PetInfoService pets) {
         this.tools = tools;
@@ -45,8 +53,15 @@ class AssistantSkills {
 
     Optional<Answer> answer(long owner, String question, List<AssistantMemory.Exchange> history,
                             Consumer<AiToolRecommendationService.ToolProgress> progress) {
-        if (TRANSACTION.matcher(question).find()) {
+        boolean inquiry = question.matches("(?s).*(?:查询|查看|核对|状态|进度|规则|如何|怎么).*");
+        if (!inquiry && TRANSACTION.matcher(question).find()) {
             return Optional.of(Answer.text("我可以查询信息。下单、支付或退款请在对应业务页面由你确认。"));
+        }
+        if (support != null) {
+            Optional<String> reply = support.answer(owner, question, progress);
+            if (reply.isPresent()) {
+                return reply.map(Answer::text);
+            }
         }
         Intent intent = intent(question);
         if (intent == Intent.CHAT && followsUp(question)) {

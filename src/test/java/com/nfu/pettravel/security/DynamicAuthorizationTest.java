@@ -77,6 +77,12 @@ class DynamicAuthorizationTest {
     }
 
     @Test
+    void supportAdminQueueUsesTheCurrentDatabaseRole() throws Exception {
+        mvc.perform(get("/api/admin/support/tickets").header("Authorization", "Bearer " + token(0, UserRole.ADMIN)))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void mismatchedVersionReturns401() throws Exception {
         mvc.perform(get("/api/user/me").header("Authorization", "Bearer " + token(1, UserRole.USER)))
                 .andExpect(status().isUnauthorized());
