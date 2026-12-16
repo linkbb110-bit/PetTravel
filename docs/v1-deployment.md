@@ -11,6 +11,8 @@ Linux 容器引擎、JDK 17、PowerShell 7 和现有 Maven 缓存可复用。以
 
 可通过 `-Project pettravel-v1-lab -Port 18120` 建立另一套数据隔离的演示。模拟收银台占用宿主机回环端口 18089，同一时间运行一套演示。端口及初始管理员从每个项目的 `.local/<项目名>.env` 读取。首次启动会生成随机凭据，新环境自定义字段见 `deploy/demo.env.example`。复用已有数据时保留原来的安全配置，JWT 密钥轮换会影响现有会话和签到凭证。脚本通过 Flyway 自动初始化空库。
 
+使用 [GitHub Releases](https://github.com/linkbb110-bit/PetTravel/releases) 提供的可执行 JAR 时，将下载文件放入检出目录的 target，并保存为 pettravel-0.0.1-SNAPSHOT.jar，再执行启动命令。Release 的 SHA-256 用于校验下载内容。
+
 应用、MySQL、Redis、Qdrant、模拟渠道各有健康检查。数据库及向量服务使用 Compose 内部网络。模拟器在应用的网络命名空间内使用回环地址处理交易接口和签名回调，浏览器访问单独的收银台入口。页面由 Spring Boot 提供。 [Docker Compose 启动依赖及健康检查](https://docs.docker.com/compose/how-tos/startup-order/)
 
 ```powershell
